@@ -92,6 +92,7 @@ public class TdlibSettingsManager implements CleanupStartupDelegate {
   private static final String REMOTE_CHAT_ID_PREFIX = "remote_chat_id_"; // local -> remote
   private static final String FORUM_UNREAD_COUNT_PREFIX = "forum_unread_count_";
   private static final String FORUM_TOPIC_LIST_PREFIX = "forum_topic_list_";
+  private static final String FORUM_LAST_TAB_PREFIX = "forum_last_tab_";
   private static final String LOCAL_CHAT_IDS_COUNT = "local_chat_ids";
 
   private @ThemeId Integer _globalTheme, _globalThemeDaylight, _globalThemeNight;
@@ -199,6 +200,7 @@ public class TdlibSettingsManager implements CleanupStartupDelegate {
       remoteChatIdPrefix,
       key(FORUM_UNREAD_COUNT_PREFIX, accountId),
       key(FORUM_TOPIC_LIST_PREFIX, accountId),
+      key(FORUM_LAST_TAB_PREFIX, accountId),
       notificationErrorPrefix,
       callErrorPrefix
     }, editor);
@@ -242,6 +244,20 @@ public class TdlibSettingsManager implements CleanupStartupDelegate {
     byte[] bytes = ForumTopicListCache.encode(topics);
     if (bytes != null) {
       Settings.instance().pmc().putByteArray(key(FORUM_TOPIC_LIST_PREFIX, tdlib.id()) + chatId, bytes);
+    }
+  }
+
+  /** Returns the topic last selected in a forum shown with tabs, or 0 for all messages. */
+  public int getForumLastTab (long chatId) {
+    return Settings.instance().getInt(key(FORUM_LAST_TAB_PREFIX, tdlib.id()) + chatId, 0);
+  }
+
+  public void setForumLastTab (long chatId, int forumTopicId) {
+    String key = key(FORUM_LAST_TAB_PREFIX, tdlib.id()) + chatId;
+    if (forumTopicId != 0) {
+      Settings.instance().putInt(key, forumTopicId);
+    } else {
+      Settings.instance().remove(key);
     }
   }
 

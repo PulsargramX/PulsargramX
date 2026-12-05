@@ -24,6 +24,7 @@ import android.view.View;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -47,6 +48,7 @@ import me.vkryl.android.widget.FrameLayoutFix;
 import me.vkryl.core.MathUtils;
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.lambda.Destroyable;
+import me.vkryl.core.lambda.FutureInt;
 import me.vkryl.core.lambda.RunnableData;
 import tgx.td.Td;
 
@@ -60,6 +62,8 @@ public class EmojiCategoriesRecyclerView extends CustomRecyclerView implements D
   private final LinearLayoutManager layoutManager;
   private EmojiSearchTypesAdapter emojiSearchTypesAdapter;
   private int minimalLeftPadding;
+  private @Nullable FutureInt backdropColor;
+  private int backdropInsetTop, backdropInsetBottom;
 
   public EmojiCategoriesRecyclerView (Context context) {
     super(context);
@@ -86,11 +90,15 @@ public class EmojiCategoriesRecyclerView extends CustomRecyclerView implements D
   }
 
   public void init (ViewController<?> controller, RunnableData<String> onSelectCategoryListener) {
+    init(controller, new TdApi.EmojiCategoryTypeDefault(), onSelectCategoryListener);
+  }
+
+  public void init (ViewController<?> controller, TdApi.EmojiCategoryType categoryType, RunnableData<String> onSelectCategoryListener) {
     emojiSearchTypesAdapter = new EmojiSearchTypesAdapter(controller, layoutManager);
     emojiSearchTypesAdapter.setOnSectionClickListener(onSelectCategoryListener);
     setAdapter(emojiSearchTypesAdapter);
 
-    controller.tdlib().send(new TdApi.GetEmojiCategories(new TdApi.EmojiCategoryTypeDefault()), (emojiCategories, error) -> {
+    controller.tdlib().send(new TdApi.GetEmojiCategories(categoryType), (emojiCategories, error) -> {
       if (emojiCategories != null) {
         List<TdApi.EmojiCategory> categories = new ArrayList<>(emojiCategories.categories.length);
         for (TdApi.EmojiCategory category : emojiCategories.categories) {
@@ -133,6 +141,18 @@ public class EmojiCategoriesRecyclerView extends CustomRecyclerView implements D
     invalidateItemDecorations();
   }
 
+  /** Color the strip fades into, when it sits on something other than the filling. */
+  public void setBackdropColor (@Nullable FutureInt backdropColor, int insetTop, int insetBottom) {
+    this.backdropColor = backdropColor;
+    this.backdropInsetTop = insetTop;
+    this.backdropInsetBottom = insetBottom;
+    invalidate();
+  }
+
+  private int getBackdropColor () {
+    return backdropColor != null ? backdropColor.getIntValue() : Theme.fillingColor();
+  }
+
   public void reset () {
     emojiSearchTypesAdapter.setActiveIndex(-1);
   }
@@ -145,22 +165,23 @@ public class EmojiCategoriesRecyclerView extends CustomRecyclerView implements D
     int alphaL = (int) ((1f - (MathUtils.clamp((float) sL / Screen.dp(SHADOW_SIZE)))) * 255);
     int alphaR = (int) (MathUtils.clamp((float) sR / Screen.dp(SHADOW_SIZE)) * 255);
 
-    canvas.drawRect(sL, 0, getMeasuredWidth(), getMeasuredHeight(), Paints.fillingPaint(Theme.fillingColor()));
+    final int top = backdropInsetTop, bottom = getMeasuredHeight() - backdropInsetBottom;
+    canvas.drawRect(sL, top, getMeasuredWidth(), bottom, Paints.fillingPaint(getBackdropColor()));
 
     super.dispatchDraw(canvas);
 
     checkGradients();
 
     gradientDrawableLeft.setAlpha(alphaL);
-    gradientDrawableLeft.setBounds(0, 0, Screen.dp(SHADOW_SIZE), getMeasuredHeight());
+    gradientDrawableLeft.setBounds(0, top, Screen.dp(SHADOW_SIZE), bottom);
     gradientDrawableLeft.draw(canvas);
 
     gradientDrawableRight.setAlpha(255);
-    gradientDrawableRight.setBounds(sL - Screen.dp(SHADOW_SIZE), 0, sL, getMeasuredHeight());
+    gradientDrawableRight.setBounds(sL - Screen.dp(SHADOW_SIZE), top, sL, bottom);
     gradientDrawableRight.draw(canvas);
 
     gradientDrawableRight.setAlpha(alphaR);
-    gradientDrawableRight.setBounds(getMeasuredWidth() - Screen.dp(SHADOW_SIZE), 0, getMeasuredWidth(), getMeasuredHeight());
+    gradientDrawableRight.setBounds(getMeasuredWidth() - Screen.dp(SHADOW_SIZE), top, getMeasuredWidth(), bottom);
     gradientDrawableRight.draw(canvas);
   }
 
@@ -187,9 +208,11 @@ public class EmojiCategoriesRecyclerView extends CustomRecyclerView implements D
 
   private int lastColor;
   private void checkGradients () {
-    int color = Theme.backgroundColor();
+    int color = getBackdropColor();
     if (color != lastColor) {
-      gradientDrawableRight.setColors(new int[]{ 0, lastColor = Theme.fillingColor() });
+      lastColor = color;
+      gradientDrawableLeft.setColors(new int[]{ 0, color });
+      gradientDrawableRight.setColors(new int[]{ 0, color });
     }
   }
 
@@ -277,11 +300,29 @@ public class EmojiCategoriesRecyclerView extends CustomRecyclerView implements D
       return EmojiSearchTypesViewHolder.create(context, this);
     }
 
+    /** A soft disc makes the selected category stand out from the outline icons. */
+    private static void applyActiveBackground (View view, boolean active) {
+      if (!active) {
+        view.setBackground(null);
+        return;
+      }
+      GradientDrawable disc = new GradientDrawable();
+      disc.setShape(GradientDrawable.OVAL);
+      disc.setColor(me.vkryl.core.ColorUtils.alphaColor(.18f, Theme.getColor(ColorId.iconActive)));
+      // The item's shape varies with the header; a fixed-size centered layer keeps the disc round.
+      final int size = Screen.dp(32f);
+      android.graphics.drawable.LayerDrawable layer = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {disc});
+      layer.setLayerSize(0, size, size);
+      layer.setLayerGravity(0, Gravity.CENTER);
+      view.setBackground(layer);
+    }
+
     @Override
     public void onBindViewHolder (@NonNull EmojiSearchTypesViewHolder holder, int position) {
       StickerSmallView view = (StickerSmallView) holder.itemView;
       view.setSticker(categoryStickers[position]);
       view.setThemedColorId(position == activeIndex ? ColorId.iconActive : ColorId.icon);
+      applyActiveBackground(view, position == activeIndex);
       view.setTag(position);
       view.invalidate();
     }
@@ -317,6 +358,7 @@ public class EmojiCategoriesRecyclerView extends CustomRecyclerView implements D
         View view = manager.findViewByPosition(activeIndex);
         if (view instanceof StickerSmallView) {
           ((StickerSmallView) view).setThemedColorId(ColorId.iconActive);
+          applyActiveBackground(view, true);
           view.invalidate();
         } else {
           notifyItemChanged(activeIndex);
@@ -326,6 +368,7 @@ public class EmojiCategoriesRecyclerView extends CustomRecyclerView implements D
         View view = manager.findViewByPosition(oldActiveIndex);
         if (view instanceof StickerSmallView) {
           ((StickerSmallView) view).setThemedColorId(ColorId.icon);
+          applyActiveBackground(view, false);
           view.invalidate();
         } else {
           notifyItemChanged(oldActiveIndex);

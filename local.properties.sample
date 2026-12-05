@@ -31,13 +31,8 @@ app.name=TGX Example
 ## Link to the app's website. If unavailable, link to the market page could be used.
 app.download_url=https://telegram.org/dlx
 
-## Link to the source code repository (optional, defaults to git remote URL)
+## Link to the source code repository. Signed release builds require it to match the git remote.
 # app.sources_url=https://github.com/yourusername/yourrepo
-
-## Public edition: source URL and a separate signing configuration.
-# Personal builds use app.id, app.name and keystore.file above.
-# app.public.sources_url=https://github.com/your-public-owner/your-public-repo
-# app.public.keystore_file=/absolute/path/to/public-keystore.properties
 
 ## Obtain credentials to access Telegram API:
 # https://core.telegram.org/api/obtaining_api_id

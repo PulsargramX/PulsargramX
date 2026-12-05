@@ -19,6 +19,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Point;
@@ -39,6 +40,8 @@ import android.util.SparseIntArray;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.Toast;
 
@@ -60,11 +63,13 @@ import org.thunderdog.challegram.Log;
 import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.component.chat.MessageQuickActionSwipeHelper;
+import org.thunderdog.challegram.component.chat.MessageResize;
 import org.thunderdog.challegram.component.chat.MessageResizeRules;
 import org.thunderdog.challegram.component.chat.MessageView;
 import org.thunderdog.challegram.component.chat.MessageViewGroup;
 import org.thunderdog.challegram.component.chat.MessagesManager;
 import org.thunderdog.challegram.component.chat.ReplyComponent;
+import org.thunderdog.challegram.component.chat.StickyElements;
 import org.thunderdog.challegram.component.sticker.TGStickerObj;
 import org.thunderdog.challegram.config.ClientPolicy;
 import org.thunderdog.challegram.config.Config;
@@ -117,6 +122,7 @@ import org.thunderdog.challegram.util.LanguageDetector;
 import org.thunderdog.challegram.util.NonBubbleEmojiLayout;
 import org.thunderdog.challegram.util.ReactionsCounterDrawable;
 import org.thunderdog.challegram.util.TranslationCounterDrawable;
+import org.thunderdog.challegram.util.text.BlockSwitches;
 import org.thunderdog.challegram.util.text.ChatMemberTag;
 import org.thunderdog.challegram.util.text.Counter;
 import org.thunderdog.challegram.util.text.Highlight;
@@ -161,6 +167,7 @@ import me.vkryl.core.ColorUtils;
 import me.vkryl.core.DateUtils;
 import me.vkryl.core.MathUtils;
 import me.vkryl.core.StringUtils;
+import me.vkryl.core.collection.IntList;
 import me.vkryl.core.collection.LongList;
 import me.vkryl.core.collection.LongSet;
 import me.vkryl.core.lambda.CancellableRunnable;
@@ -777,6 +784,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     flags = BitwiseUtils.setFlag(flags, MESSAGE_FLAG_BELOW_HEADER, isBelowHeader);
     updateShowBadge();
     updateBadgeText();
+    setShowTopicSeparator(needTopicSeparator(top));
 
     setIsBottom(true);
 
@@ -795,6 +803,13 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     }
 
     flags &= ~FLAG_SHOW_DATE;
+
+    if (showTopicSeparator) {
+      // A new topic starts a new group, as a new day does.
+      setHeaderEnabled(!headerDisabled());
+      top.setIsBottom(true);
+      return false;
+    }
 
     boolean useBubbles = useBubbles();
     boolean isChannel = isChannel();
@@ -1301,6 +1316,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     }
 
     buildFooter();
+    buildTopicSeparator();
     buildReactions(false);
     buildBubble(true);
 
@@ -1438,7 +1454,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
       return Screen.dp(7f);
     }
 
-    return (flags & FLAG_EXTRA_PADDING) != 0 ? Screen.dp(7f) + (messagesController().needExtraBigPadding() ? Screen.dp(48f) : 0) : 0;
+    return (flags & FLAG_EXTRA_PADDING) != 0 ? Screen.dp(7f) + (messagesController().needExtraBigPadding() ? Screen.dp(48f) : 0) + (needNewThreadSeparator() ? getNewThreadCardAreaHeight() : 0) : 0;
   }
 
   public int computeHeight () {
@@ -2029,6 +2045,19 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     if (Config.ENABLE_TEST_HOOKS) {
       manager.messageResize().logFrame(this);
     }
+    if (stickyElements != null) {
+      stickyElements.clear();
+    }
+    isStickyMoving = false;
+    final ViewParent viewParent = view.getParent();
+    if (viewParent instanceof MessagesRecyclerView) {
+      stickyListChild = view;
+    } else if (viewParent instanceof MessageViewGroup &&
+      viewParent.getParent() instanceof MessagesRecyclerView) {
+      stickyListChild = (View) viewParent;
+    } else {
+      stickyListChild = null;
+    }
     final int viewWidth = view.getMeasuredWidth();
     final int viewHeight = view.getMeasuredHeight();
 
@@ -2041,6 +2070,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     checkEdges();
 
     final float isHiddenFactor = isHiddenByFilter.getFloatValue();
+    stickyAlpha = 1f - isHiddenFactor;
     if (isHiddenFactor == 1f) {
       drawHiddenMessage(view, c, isHiddenFactor);
       return;
@@ -2069,6 +2099,13 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
       }
     }
 
+    if (showTopicSeparator) {
+      drawTopicSeparator(view, c);
+    }
+    if (needNewThreadSeparator()) {
+      drawNewThreadSeparator(view, c);
+    }
+
     if (useBubbles && !needViewGroup()) {
       drawBackground(view, c);
     }
@@ -2089,6 +2126,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
       c.save();
       c.translate(contentOffset * (Lang.rtl() ? -1 : 1), 0);
     }
+    stickyOffsetX = translation + contentOffset * (Lang.rtl() ? -1 : 1);
 
     boolean hasBubble = useBubbles && useBubble();
     float lineFactor = 0f;
@@ -4669,8 +4707,17 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
 
   public boolean isAnimatingHeight () {
     // By frames of onAnimatedHeightFrame, each of which requests layout
-    return Config.ENABLE_TEST_HOOKS && testHeightAnimator != null &&
-      testHeightAnimator.isAnimating();
+    if (Config.ENABLE_TEST_HOOKS && testHeightAnimator != null &&
+      testHeightAnimator.isAnimating()) {
+      return true;
+    }
+    for (int i = 0; i < getSwitchingTextCount(); i++) {
+      final Text text = getSwitchingText(i);
+      if (text != null && text.isAnimatingChange()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private int getTestLineAfter (int y) {
@@ -4680,17 +4727,214 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
   }
 
   protected boolean keepsTopOnHeightChange () {
-    // MessageResize moves it in place of onMessageHeightChanged
-    return isMeasuringTestHeight || manager.messageResize().isMoving(this);
+    // MessageResize moves the message while a block switches
+    if (isMeasuringTestHeight || manager.messageResize().isMoving(this)) {
+      return true;
+    }
+    for (int i = 0; i < getSwitchingTextCount(); i++) {
+      final Text text = getSwitchingText(i);
+      if (text != null && text.isSwitchingBlock()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  protected int getSwitchingTextCount () {
+    // Texts with expandable quotes or code blocks that switch
+    return 0;
+  }
+
+  protected @Nullable Text getSwitchingText (int index) {
+    return null;
+  }
+
+  protected @Nullable BlockSwitches getBlockSwitches (int index) {
+    return null;
+  }
+
+  protected boolean isSwitchingTextTranslated (int index) {
+    return false;
+  }
+
+  protected long getSwitchingTextMessageId (int index) {
+    return getId();
+  }
+
+  // Block ids are offsets in a text; the bits above them tell the texts apart
+  private static final int TEXT_KEY_SHIFT = 16;
+  private static final int TEXT_KEY_MASK = 0x7fff;
+
+  private int getSwitchingTextKey (int index) {
+    // Local ids differ above their 3 bits of type
+    final long messageId = getSwitchingTextMessageId(index);
+    final long serverMessageId = MessageId.toServerMessageId(messageId);
+    return (int) ((serverMessageId != 0 ? serverMessageId : messageId >> 3) & TEXT_KEY_MASK);
   }
 
   public @Nullable int[] getSwitchedBlocks () {
-    // Blocks that a user switched, see Settings.MessageState
-    return null;
+    // Blocks switched by the user, except in translations
+    final int count = getSwitchingTextCount();
+    IntList blocks = null;
+    for (int i = 0; i < count; i++) {
+      final Text text = isSwitchingTextTranslated(i) ? null : getSwitchingText(i);
+      final int[] textBlocks = text != null ? text.getSwitchedBlocks() : null;
+      if (textBlocks == null) {
+        continue;
+      }
+      if (count == 1) {
+        return textBlocks;
+      }
+      if (blocks == null) {
+        blocks = new IntList(textBlocks.length);
+      }
+      final int key = getSwitchingTextKey(i) << TEXT_KEY_SHIFT;
+      for (int j = 0; j + 1 < textBlocks.length; j += 2) {
+        blocks.append(key | textBlocks[j]);
+        blocks.append(textBlocks[j + 1]);
+      }
+    }
+    return blocks != null ? blocks.get() : null;
   }
 
   public void restoreSwitchedBlocks (int[] blocks) {
     // Before its first layout
+    final int count = getSwitchingTextCount();
+    for (int i = 0; i + 1 < blocks.length; i += 2) {
+      final boolean isOn = BitwiseUtils.hasFlag(blocks[i + 1], Settings.MessageState.BLOCK_ON);
+      for (int j = 0; j < count; j++) {
+        final BlockSwitches blockSwitches = getBlockSwitches(j);
+        if (blockSwitches == null) {
+          continue;
+        }
+        if (count == 1) {
+          blockSwitches.choose(blocks[i], isOn);
+        } else if (getSwitchingTextKey(j) == blocks[i] >>> TEXT_KEY_SHIFT) {
+          blockSwitches.choose(blocks[i] & ((1 << TEXT_KEY_SHIFT) - 1), isOn);
+        }
+      }
+    }
+  }
+
+  // Keeps the lines being read in place while a block switches, by default of a caption below media
+  protected class BlockSwitchListener extends MessageResize.BlockSwitchListener<TGMessage> {
+    @Override
+    protected MessageResize<TGMessage> getResize () {
+      return manager.messageResize();
+    }
+
+    @Override
+    protected TGMessage getMessage () {
+      return TGMessage.this;
+    }
+
+    @Override
+    protected boolean hasContentAbove () {
+      return true;
+    }
+
+    @Override
+    protected int measureFinalHeight (Text text, boolean isReverse) {
+      // The text has its final height already, the message that of the last frame. The time of a
+      // caption stays below it or after its last line, which a switch doesn't change
+      return getHeight() + text.getChangeRemainingHeight();
+    }
+
+    protected void onSwitchFrame (Text text) { }
+
+    @Override
+    public void onBlockSwitchStart (Text text, boolean isReverse) {
+      isStickyMoving = true;
+      super.onBlockSwitchStart(text, isReverse);
+    }
+
+    @Override
+    public void onTextSizeChanged (Text text) {
+      onSwitchFrame(text);
+      onAnimatedHeightFrame(text.getChangeProgress());
+    }
+
+    @Override
+    public int getListHeight (Text text) {
+      return manager.getCodeBlockListHeight();
+    }
+
+    @Override
+    public float placeStickyElement (
+      Text text,
+      StickyElements.Element element,
+      float x,
+      float minY,
+      float maxY,
+      float padding,
+      boolean atTop
+    ) {
+      // The list draws stuck ones, so that a scroll redraws the message only when a state changes
+      final View child = stickyListChild;
+      if (child == null) {
+        return atTop ? minY : maxY;
+      }
+      final ViewGroup list = (ViewGroup) child.getParent();
+      final int top = StickyElements.topOf(child);
+      if (text.isAnimatingChange()) {
+        isStickyMoving = true;
+      }
+      if (stickyElements == null) {
+        stickyElements = new StickyElements();
+      }
+      return stickyElements.stick(
+        element,
+        x + stickyOffsetX,
+        minY,
+        maxY,
+        padding,
+        atTop,
+        manager.getVisibleTop(list) - top,
+        manager.getVisibleBottom(list) - top
+      );
+    }
+  }
+
+  // Added by the last draw, in the list
+  private @Nullable StickyElements stickyElements;
+  private @Nullable View stickyListChild;
+  private float stickyOffsetX, stickyAlpha;
+  // From the start of a change of a text to its last draw
+  private boolean isStickyMoving;
+
+  public final boolean hasStickyElements () {
+    return stickyElements != null && !stickyElements.isEmpty();
+  }
+
+  public final boolean hasStuckStickyElements () {
+    return stickyElements != null && stickyElements.hasStuck();
+  }
+
+  public final void invalidateStickyElements () {
+    // Only while one is stuck or a change may make one stick, not for e.g. animated emoji
+    if (stickyElements != null && (isStickyMoving || stickyElements.hasStuck())) {
+      final View list = manager.controller().getMessagesView();
+      if (list != null) {
+        list.invalidate();
+      }
+    }
+  }
+
+  public final boolean needsStickyDrawAgain (int visibleTop, int visibleBottom) {
+    return stickyElements != null && stickyElements.needsDrawAgain(visibleTop, visibleBottom);
+  }
+
+  public final void drawStickyElements (
+    Canvas c,
+    float dx,
+    float dy,
+    int visibleTop,
+    int visibleBottom,
+    float alpha
+  ) {
+    if (stickyElements != null) {
+      stickyElements.draw(c, dx, dy, visibleTop, visibleBottom, alpha * stickyAlpha);
+    }
   }
 
   public int getContentX () {
@@ -4756,6 +5000,12 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
   }
 
   public int getHeaderPadding () {
+    int result = getTopicSeparatorTop() + getTopicSeparatorHeight();
+    return (flags & FLAG_HEADER_ENABLED) != 0 && !useBubbles() ? xHeaderPadding + result : result;
+  }
+
+  /** Space taken by the unread badge and date above the message (and its topic separator). */
+  public final int getTopicSeparatorTop () {
     int result;
     if ((flags & FLAG_SHOW_BADGE) != 0) {
       if ((flags & FLAG_SHOW_DATE) != 0) {
@@ -4770,7 +5020,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
         result = 0;
       }
     }
-    return (flags & FLAG_HEADER_ENABLED) != 0 && !useBubbles() ? xHeaderPadding + result : result;
+    return result;
   }
 
   // Data getters
@@ -9011,6 +9261,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
         case TdApi.MessageUpgradedGift.CONSTRUCTOR:
         case TdApi.MessageUpgradedGiftPurchaseOffer.CONSTRUCTOR:
         case TdApi.MessageUpgradedGiftPurchaseOfferRejected.CONSTRUCTOR:
+        case TdApi.MessageUpgradedGiftOnChainPurchaseOffer.CONSTRUCTOR:
         case TdApi.MessageRefundedUpgradedGift.CONSTRUCTOR:
         case TdApi.MessageStakeDice.CONSTRUCTOR:
 
@@ -9026,6 +9277,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
         case TdApi.MessageTonConnectRequest.CONSTRUCTOR:
         case TdApi.MessageTonWalletTransfer.CONSTRUCTOR:
         case TdApi.MessageUnpaidMessagesAllowedByLink.CONSTRUCTOR:
+        case TdApi.MessageBotInvite.CONSTRUCTOR:
           break;
 
         // HTML widgets remain unsupported. Never pass their HTML or scripts to a renderer.
@@ -9040,7 +9292,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
           break;
         }
         default: {
-          Td.assertMessageContent_37851fea();
+          Td.assertMessageContent_e4738066();
           throw Td.unsupported(msg.content);
         }
       }
@@ -10635,6 +10887,7 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
         postponedCallback.runWithBool(false);
       }
     }
+    runOnUiThreadOptional(this::onTopicSeparatorInfoChanged);
     onTopicInfoUpdated();
   }
 
@@ -10656,5 +10909,371 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
   @Override
   public final void onTopicUpdated (@NonNull TdlibForumTopicManager.Key key, @NonNull TdApi.UpdateForumTopic update) {
     // TODO?
+  }
+
+  // Topic separators: in the "All" tab of a chat with topic tabs, each run of messages from
+  // one topic starts with a dashed line. Its button, the topic pill, is drawn and handled by
+  // MessagesRecyclerView, which keeps the pill of the topic being read on screen.
+
+  private static final float TOPIC_SEPARATOR_HEIGHT = 32f;
+  private static final float TOPIC_PILL_HEIGHT = 26f;
+  private static final float TOPIC_PILL_PADDING = 10f;
+  private static final float TOPIC_ICON_SIZE = 16f;
+  private static final float TOPIC_ICON_SPACING = 5f;
+  private static final float TOPIC_CHEVRON_SIZE = 16f;
+  private static final float TOPIC_LINE_GAP = 8f;
+
+  private static Paint topicSeparatorLinePaint;
+
+  private boolean showTopicSeparator;
+  private @Nullable Text topicSeparatorText;
+  private @Nullable String topicSeparatorLetter;
+  private int topicSeparatorColor;
+  private boolean topicSeparatorIsGeneral;
+  private int topicPillMediaVersion;
+
+  private boolean needTopicSeparator (@Nullable TGMessage top) {
+    if (forumTopicKey == null || isSponsoredMessage() || isThreadHeader() || isScheduled() || isEventLog() ||
+      !messagesController().needTopicSeparators(msg.chatId)) {
+      return false;
+    }
+    return top == null || top.forumTopicId() != forumTopicId();
+  }
+
+  private void setShowTopicSeparator (boolean show) {
+    if (this.showTopicSeparator == show) {
+      return;
+    }
+    this.showTopicSeparator = show;
+    if (show) {
+      // Subscribes to the topic; the name arrives through onTopicSeparatorInfoChanged.
+      withTopicInfo(inPlace -> { });
+    }
+  }
+
+  public final boolean hasTopicSeparator () {
+    return showTopicSeparator;
+  }
+
+  private int getTopicSeparatorHeight () {
+    return showTopicSeparator ? getTopicSeparatorAreaHeight() : 0;
+  }
+
+  public static int getTopicSeparatorAreaHeight () {
+    return Screen.dp(TOPIC_SEPARATOR_HEIGHT);
+  }
+
+  /** Changes whenever the pill's text media has to be requested again. */
+  public final int getTopicPillMediaVersion () {
+    return topicPillMediaVersion;
+  }
+
+  public final @Nullable Text getTopicPillText () {
+    return topicSeparatorText;
+  }
+
+  private @Nullable TdApi.ForumTopicInfo findTopicInfo () {
+    if (forumTopicKey == null) {
+      return null;
+    }
+    synchronized (forumTopicKey) {
+      return topicInfo;
+    }
+  }
+
+  @UiThread
+  private void onTopicSeparatorInfoChanged () {
+    if (showTopicSeparator && width != 0 && !isDestroyed()) {
+      buildTopicSeparator();
+      invalidate();
+      invalidateTopicPills();
+    }
+  }
+
+  private void invalidateTopicPills () {
+    MessagesRecyclerView recyclerView = messagesController().getMessagesView();
+    if (recyclerView != null) {
+      recyclerView.invalidate();
+    }
+  }
+
+  private void buildTopicSeparator () {
+    topicSeparatorText = null;
+    topicSeparatorLetter = null;
+    topicSeparatorIsGeneral = false;
+    topicPillMediaVersion++;
+    TdApi.ForumTopicInfo info = showTopicSeparator ? findTopicInfo() : null;
+    if (info == null || width == 0) {
+      return;
+    }
+    long customEmojiId = !info.isGeneral && info.icon != null ? info.icon.customEmojiId : 0;
+    TdApi.FormattedText text;
+    if (customEmojiId != 0) {
+      TdlibEmojiManager.Entry entry = tdlib.emoji().find(customEmojiId);
+      String emoji = entry != null && !entry.isNotFound() && entry.value != null ? entry.value.emoji : null;
+      // Text media loads the emoji itself: the character only reserves its place.
+      String prefix = !StringUtils.isEmpty(emoji) ? emoji : "⭐";
+      text = new TdApi.FormattedText(prefix + " " + info.name, new TdApi.TextEntity[] {
+        new TdApi.TextEntity(0, prefix.length(), new TdApi.TextEntityTypeCustomEmoji(customEmojiId))
+      });
+    } else {
+      text = new TdApi.FormattedText(info.name, new TdApi.TextEntity[0]);
+      if (info.isGeneral) {
+        topicSeparatorIsGeneral = true;
+      } else if (!StringUtils.isEmpty(info.name)) {
+        int end = info.name.offsetByCodePoints(0, 1);
+        topicSeparatorLetter = info.name.substring(0, end).toUpperCase();
+        topicSeparatorColor = 0xFF000000 | (info.icon != null && info.icon.color != 0 ? info.icon.color : 0x6FB9F0);
+      }
+    }
+    int maxWidth = Math.max(Screen.dp(40f), width - Screen.dp(TOPIC_PILL_PADDING * 2 + TOPIC_ICON_SIZE + TOPIC_ICON_SPACING + TOPIC_CHEVRON_SIZE + 96f));
+    TextColorSet colorSet = this::getTopicPillTextColor;
+    topicSeparatorText = new Text.Builder(tdlib, text, null, maxWidth, Paints.robotoStyleProvider(13f), colorSet, (t, media) -> {
+      if (t == topicSeparatorText) {
+        topicPillMediaVersion++;
+        invalidateTopicPills();
+      }
+    })
+      .singleLine()
+      .allBold()
+      .noClickable()
+      .addFlags(Text.FLAG_ELLIPSIZE_NO_FILL)
+      .build();
+  }
+
+  private int getTopicPillTextColor () {
+    return useBubbles() ? getBubbleDateTextColor() : Theme.getColor(ColorId.text);
+  }
+
+  private boolean hasTopicPillIcon () {
+    return topicSeparatorLetter != null || topicSeparatorIsGeneral;
+  }
+
+  private int getTopicPillWidth () {
+    if (topicSeparatorText == null) {
+      return 0;
+    }
+    int contentWidth = topicSeparatorText.getWidth() + Screen.dp(TOPIC_CHEVRON_SIZE);
+    if (hasTopicPillIcon()) {
+      contentWidth += Screen.dp(TOPIC_ICON_SIZE + TOPIC_ICON_SPACING);
+    }
+    // The chevron's own padding stands in for some of the trailing padding.
+    return contentWidth + Screen.dp(TOPIC_PILL_PADDING) * 2 - Screen.dp(4f);
+  }
+
+  /** Draws the dashed line; the pill in its gap is drawn by the list. */
+  private void drawTopicSeparator (MessageView view, Canvas c) {
+    drawDashedSeparator(c, view.getMeasuredWidth(), getTopicSeparatorTop() + getTopicSeparatorAreaHeight() / 2f, getTopicPillWidth());
+  }
+
+  /** A dashed line across the view, with a gap for a pill of {@code pillWidth} in the middle. */
+  private void drawDashedSeparator (Canvas c, int viewWidth, float centerY, int pillWidth) {
+    if (topicSeparatorLinePaint == null) {
+      topicSeparatorLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+      topicSeparatorLinePaint.setStyle(Paint.Style.STROKE);
+      topicSeparatorLinePaint.setStrokeWidth(Math.max(1, Screen.dp(1f)));
+      topicSeparatorLinePaint.setPathEffect(new DashPathEffect(new float[] {Screen.dp(4f), Screen.dp(3f)}, 0));
+    }
+    Paint linePaint = topicSeparatorLinePaint;
+    linePaint.setColor(useBubbles() ? getBubbleDateBackgroundColor() : Theme.separatorColor());
+    if (pillWidth == 0) {
+      c.drawLine(0, centerY, viewWidth, centerY, linePaint);
+      return;
+    }
+    float gap = pillWidth / 2f + Screen.dp(TOPIC_LINE_GAP);
+    c.drawLine(0, centerY, viewWidth / 2f - gap, centerY, linePaint);
+    c.drawLine(viewWidth / 2f + gap, centerY, viewWidth, centerY, linePaint);
+  }
+
+  /**
+   * Draws the topic pill centered in a separator area that starts at {@code areaTop}.
+   *
+   * @param outRect Receives the pill bounds, empty when there is nothing to draw yet.
+   */
+  public final void drawTopicPill (Canvas c, RectF outRect, float centerX, float areaTop, float alpha, boolean pressed, @Nullable ComplexReceiver receiver) {
+    int pillWidth = getTopicPillWidth();
+    Text text = topicSeparatorText;
+    if (pillWidth == 0 || text == null || alpha <= 0f) {
+      outRect.setEmpty();
+      return;
+    }
+    final float pillHeight = Screen.dp(TOPIC_PILL_HEIGHT);
+    final float top = areaTop + (getTopicSeparatorAreaHeight() - pillHeight) / 2f;
+    final float centerY = top + pillHeight / 2f;
+    outRect.set(centerX - pillWidth / 2f, top, centerX + pillWidth / 2f, top + pillHeight);
+
+    final int textColor = getTopicPillTextColor();
+    drawPillBackground(c, outRect, alpha, pressed);
+
+    final boolean rtl = Lang.rtl();
+    final int iconSize = Screen.dp(TOPIC_ICON_SIZE);
+    // x runs from the start edge of the pill, mirrored for RTL.
+    float x = Screen.dp(TOPIC_PILL_PADDING);
+    if (hasTopicPillIcon()) {
+      float iconCenterX = rtl ? outRect.right - x - iconSize / 2f : outRect.left + x + iconSize / 2f;
+      if (topicSeparatorIsGeneral) {
+        Drawable hash = Drawables.get(R.drawable.baseline_hash_24);
+        c.save();
+        float scale = (float) iconSize / (float) hash.getMinimumWidth();
+        c.translate(iconCenterX - iconSize / 2f, centerY - iconSize / 2f);
+        c.scale(scale, scale);
+        Drawables.draw(c, hash, 0, 0, Paints.getPorterDuffPaint(ColorUtils.alphaColor(alpha, textColor)));
+        c.restore();
+      } else {
+        c.drawCircle(iconCenterX, centerY, iconSize / 2f, Paints.fillingPaint(ColorUtils.alphaColor(alpha, topicSeparatorColor)));
+        TextPaint letterPaint = Paints.getMediumTextPaint(10f, ColorUtils.alphaColor(alpha, 0xFFFFFFFF), false);
+        float letterWidth = U.measureText(topicSeparatorLetter, letterPaint);
+        Paint.FontMetrics metrics = letterPaint.getFontMetrics();
+        c.drawText(topicSeparatorLetter, iconCenterX - letterWidth / 2f, centerY - (metrics.ascent + metrics.descent) / 2f, letterPaint);
+      }
+      x += iconSize + Screen.dp(TOPIC_ICON_SPACING);
+    }
+    int textX = Math.round(rtl ? outRect.right - x - text.getWidth() : outRect.left + x);
+    text.draw(c, textX, Math.round(centerY - text.getHeight() / 2f), null, alpha, receiver);
+    x += text.getWidth();
+
+    Drawable chevron = Drawables.get(R.drawable.round_keyboard_arrow_right_16);
+    int chevronSize = Screen.dp(TOPIC_CHEVRON_SIZE);
+    float chevronLeft = rtl ? outRect.right - x - chevronSize : outRect.left + x;
+    c.save();
+    if (rtl) {
+      c.scale(-1f, 1f, chevronLeft + chevronSize / 2f, centerY);
+    }
+    Drawables.draw(c, chevron, chevronLeft + (chevronSize - chevron.getMinimumWidth()) / 2f, centerY - chevron.getMinimumHeight() / 2f, Paints.getPorterDuffPaint(ColorUtils.alphaColor(alpha, textColor)));
+    c.restore();
+  }
+
+  private void drawPillBackground (Canvas c, RectF rect, float alpha, boolean pressed) {
+    final int radius = Screen.dp(useBubbles() ? Theme.getBubbleDateRadius() : Theme.getDateRadius());
+    if (useBubbles()) {
+      c.drawRoundRect(rect, radius, radius, Paints.fillingPaint(ColorUtils.alphaColor(alpha, getBubbleDateBackgroundColor())));
+    } else {
+      c.drawRoundRect(rect, radius, radius, Paints.fillingPaint(ColorUtils.alphaColor(alpha, Theme.getColor(ColorId.chatBackground))));
+      c.drawRoundRect(rect, radius, radius, Paints.getProgressPaint(ColorUtils.alphaColor(alpha, Theme.separatorColor()), Math.max(1, Screen.dp(.5f))));
+    }
+    if (pressed) {
+      c.drawRoundRect(rect, radius, radius, Paints.fillingPaint(ColorUtils.alphaColor(alpha * .15f, getTopicPillTextColor())));
+    }
+  }
+
+  // "New thread" card: below the last message of the "All" tab in a chat with a bot whose
+  // threads start with a message, it tells that the next message starts a new thread.
+
+  private static final float NEW_THREAD_LINE_HEIGHT = 20f;
+  private static final float NEW_THREAD_CARD_MAX_WIDTH = 232f;
+  private static final float NEW_THREAD_CARD_PADDING = 16f;
+  private static final float NEW_THREAD_ICON_CIRCLE = 56f;
+  private static final float NEW_THREAD_CHEVRON = 20f;
+
+  private @Nullable Text newThreadTitle, newThreadHint;
+  private int newThreadTextWidth;
+
+  private boolean needNewThreadSeparator () {
+    return (flags & FLAG_EXTRA_PADDING) != 0 && !isSponsoredMessage() && !isScheduled() && !isEventLog() &&
+      messagesController().startsNewThread(msg.chatId);
+  }
+
+  private int getNewThreadCardWidth (int viewWidth) {
+    return Math.min(Screen.dp(NEW_THREAD_CARD_MAX_WIDTH), viewWidth - Screen.dp(64f));
+  }
+
+  private boolean buildNewThreadCard () {
+    int viewWidth = width != 0 ? width : manager.getRecyclerWidth();
+    if (viewWidth == 0) {
+      return false;
+    }
+    int textWidth = getNewThreadCardWidth(viewWidth) - Screen.dp(NEW_THREAD_CARD_PADDING) * 2;
+    if (newThreadTitle == null || newThreadTextWidth != textWidth) {
+      newThreadTextWidth = textWidth;
+      newThreadTitle = new Text.Builder(Lang.getString(R.string.BotNewThread), textWidth, Paints.robotoStyleProvider(15f), this::getTopicPillTextColor)
+        .singleLine()
+        .allBold()
+        .addFlags(Text.FLAG_ALIGN_CENTER)
+        .build();
+      newThreadHint = new Text.Builder(Lang.getString(R.string.BotNewThreadHint), textWidth, Paints.robotoStyleProvider(13f), () -> ColorUtils.alphaColor(.8f, getTopicPillTextColor()))
+        .addFlags(Text.FLAG_ALIGN_CENTER)
+        .build();
+    }
+    return true;
+  }
+
+  private int getNewThreadCardHeight () {
+    if (!buildNewThreadCard() || newThreadTitle == null || newThreadHint == null) {
+      return 0;
+    }
+    return Screen.dp(NEW_THREAD_CARD_PADDING) + Screen.dp(NEW_THREAD_ICON_CIRCLE) + Screen.dp(10f) +
+      newThreadTitle.getHeight() + Screen.dp(4f) + newThreadHint.getHeight() + Screen.dp(4f) +
+      Screen.dp(NEW_THREAD_CHEVRON) + Screen.dp(6f);
+  }
+
+  /** The dashed line, the card and the space below it. */
+  private int getNewThreadCardAreaHeight () {
+    return Screen.dp(NEW_THREAD_LINE_HEIGHT) + getNewThreadCardHeight() + Screen.dp(8f);
+  }
+
+  private void drawNewThreadSeparator (MessageView view, Canvas c) {
+    if (!buildNewThreadCard() || newThreadTitle == null || newThreadHint == null) {
+      return;
+    }
+    final int viewWidth = view.getMeasuredWidth();
+    final float areaTop = height - getExtraPadding();
+    drawDashedSeparator(c, viewWidth, areaTop + Screen.dp(NEW_THREAD_LINE_HEIGHT) / 2f, 0);
+
+    final int cardWidth = getNewThreadCardWidth(viewWidth);
+    final int padding = Screen.dp(NEW_THREAD_CARD_PADDING);
+    final float cardTop = areaTop + Screen.dp(NEW_THREAD_LINE_HEIGHT);
+    final float centerX = viewWidth / 2f;
+    RectF rect = Paints.getRectF();
+    rect.set(centerX - cardWidth / 2f, cardTop, centerX + cardWidth / 2f, cardTop + getNewThreadCardHeight());
+    final boolean useBubbles = useBubbles();
+    final int radius = Screen.dp(useBubbles ? Theme.getBubbleMergeRadius() : 8f);
+    if (useBubbles) {
+      c.drawRoundRect(rect, radius, radius, Paints.fillingPaint(getBubbleDateBackgroundColor()));
+    } else {
+      c.drawRoundRect(rect, radius, radius, Paints.fillingPaint(Theme.getColor(ColorId.filling)));
+      c.drawRoundRect(rect, radius, radius, Paints.getProgressPaint(Theme.separatorColor(), Math.max(1, Screen.dp(.5f))));
+    }
+    final int textColor = getTopicPillTextColor();
+    final float cardLeft = rect.left;
+
+    // The icon: a conversation with a plus, in a circle.
+    float y = cardTop + padding;
+    final float circleRadius = Screen.dp(NEW_THREAD_ICON_CIRCLE) / 2f;
+    final float circleY = y + circleRadius;
+    c.drawCircle(centerX, circleY, circleRadius, Paints.fillingPaint(ColorUtils.alphaColor(.12f, textColor)));
+    Drawable forum = view.getSparseDrawable(R.drawable.baseline_forum_24, ColorId.NONE);
+    int iconSize = Screen.dp(30f);
+    c.save();
+    float scale = (float) iconSize / (float) forum.getMinimumWidth();
+    c.translate(centerX - iconSize / 2f, circleY - iconSize / 2f);
+    c.scale(scale, scale);
+    Drawables.draw(c, forum, 0, 0, Paints.getPorterDuffPaint(textColor));
+    c.restore();
+    final float badgeRadius = Screen.dp(9f);
+    final float badgeX = centerX + Screen.dp(13f), badgeY = circleY + Screen.dp(11f);
+    c.drawCircle(badgeX, badgeY, badgeRadius, Paints.fillingPaint(textColor));
+    Drawable add = view.getSparseDrawable(R.drawable.baseline_add_24, ColorId.NONE);
+    int addSize = Screen.dp(14f);
+    c.save();
+    scale = (float) addSize / (float) add.getMinimumWidth();
+    c.translate(badgeX - addSize / 2f, badgeY - addSize / 2f);
+    c.scale(scale, scale);
+    Drawables.draw(c, add, 0, 0, Paints.getPorterDuffPaint(useBubbles ? getBubbleDateBackgroundColor() | 0xFF000000 : Theme.getColor(ColorId.filling)));
+    c.restore();
+    y += circleRadius * 2 + Screen.dp(10f);
+
+    newThreadTitle.draw(c, (int) cardLeft + padding, (int) y);
+    y += newThreadTitle.getHeight() + Screen.dp(4f);
+    newThreadHint.draw(c, (int) cardLeft + padding, (int) y);
+    y += newThreadHint.getHeight() + Screen.dp(4f);
+
+    Drawable chevron = view.getSparseDrawable(R.drawable.baseline_keyboard_arrow_down_20, ColorId.NONE);
+    Drawables.draw(c, chevron, centerX - chevron.getMinimumWidth() / 2f, y + (Screen.dp(NEW_THREAD_CHEVRON) - chevron.getMinimumHeight()) / 2f, Paints.getPorterDuffPaint(ColorUtils.alphaColor(.6f, textColor)));
+  }
+
+  public final void openTopic () {
+    if (forumTopicKey != null) {
+      messagesController().openForumTab(forumTopicId(), null, null, MessagesManager.HIGHLIGHT_MODE_NONE, null);
+    }
   }
 }

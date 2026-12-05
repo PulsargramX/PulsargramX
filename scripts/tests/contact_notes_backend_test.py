@@ -83,7 +83,7 @@ def main():
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text)
         stubs.append(str(dest))
-    sources = ['app/src/public/java/org/thunderdog/challegram/config/ClientIdentity.java', 'tdlib/src/main/java/org/drinkless/tdlib/TdApi.java', 'app/src/main/java/org/thunderdog/challegram/util/NotesBackup.java', 'app/src/main/java/org/thunderdog/challegram/telegram/TdlibNotes.java', 'app/src/test/java/org/thunderdog/challegram/telegram/TdlibNotesTest.java']
+    sources = ['app/src/main/java/org/thunderdog/challegram/config/ClientIdentity.java', 'tdlib/src/main/java/org/drinkless/tdlib/TdApi.java', 'app/src/main/java/org/thunderdog/challegram/util/NotesBackup.java', 'app/src/main/java/org/thunderdog/challegram/telegram/TdlibNotes.java', 'app/src/test/java/org/thunderdog/challegram/telegram/TdlibNotesTest.java']
     for name in ['app/src/main/java/org/thunderdog/challegram/telegram/TdlibContactNotes.java', 'app/src/test/java/org/thunderdog/challegram/telegram/TdlibContactNotesTest.java']:
         if (ROOT / name).exists(): sources.append(name)
     classes = WORK / 'classes'

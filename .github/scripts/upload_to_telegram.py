@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Upload public APKs with automatically exported client changes using Telethon as a bot.
+Upload release APKs with their client changes to a Telegram channel using Telethon as a bot.
 """
 import argparse
 import asyncio
@@ -15,7 +15,6 @@ DEFAULT_CAPTION_LENGTH = 1024
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SUCCESS_MARKER = "refs/tags/telegram-last-success"
 sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
-from public_secrets import channel_value
 from public_changelog import message_changes, summarize_paths
 
 REQUIRED_SECRETS = ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_BOT_TOKEN",
@@ -24,6 +23,16 @@ REQUIRED_SECRETS = ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_BOT_TOKEN"
 
 class ConfigurationError(ValueError):
     pass
+
+
+def channel_value(value):
+    value = value.strip()
+    if re.fullmatch(r"-100[0-9]+", value):
+        return value
+    value = re.sub(r"^(?:https?://)?t\.me/", "", value).removeprefix("@").rstrip("/")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", value):
+        raise ValueError("Use a channel @username, t.me/username link or numeric -100... ID")
+    return "@" + value
 
 
 def upload_configuration(environment):
@@ -84,7 +93,7 @@ def get_release_changes():
         )
         entries = message_changes(message)
         if entries is None:
-            # Old generic snapshots have no descriptions. Summarize their public files,
+            # Old generic snapshots have no descriptions. Summarize their client files,
             # never their commit titles or bodies, which can contain development details.
             paths = subprocess.check_output(
                 ["git", "diff-tree", "--root", "--no-commit-id", "-r", "--name-only",
@@ -164,11 +173,11 @@ async def upload_file(api_id, api_hash, bot_token, channel_id, file_path, versio
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("file", type=Path, help="Verified public APK; credentials come from environment")
+    parser.add_argument("file", type=Path, help="Verified release APK; credentials come from environment")
     args = parser.parse_args(argv)
     api_id, api_hash, bot_token, channel_id = upload_configuration(os.environ)
     if not args.file.is_file() or args.file.suffix.lower() != ".apk":
-        raise ConfigurationError("The verified public APK file does not exist")
+        raise ConfigurationError("The verified release APK file does not exist")
     asyncio.run(upload_file(
         api_id,
         api_hash,

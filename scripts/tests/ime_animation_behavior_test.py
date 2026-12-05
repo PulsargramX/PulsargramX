@@ -210,8 +210,15 @@ public class ImeAnimationTest {
     __TRANSITIONS__
   }
   static class Composer {
-    boolean emojiShown, commandsShown;
+    boolean emojiShown, commandsShown, emojiSearchTyping;
     KeyboardFrameLayout emojiKeyboardFrameLayout;
+    boolean handOverEmojiSearchKeyboard() {
+      // The IME already types into the panel's search field, it only changes its target.
+      if (!emojiSearchTyping) return false;
+      emojiSearchTyping = false;
+      emojiShown = false;
+      return true;
+    }
     KeyboardFrameLayout keyboardLayout;
     final TouchHelper inputViewDisabledClickHelper = new TouchHelper();
     final InputView input = new InputView() {
@@ -443,6 +450,15 @@ public class ImeAnimationTest {
       root.frame();
     }
     check(Keyboard.showRequests == 0, "Android must still handle the tap and show the IME");
+
+    composer.emojiShown = true;
+    composer.emojiSearchTyping = true;
+    composer.input.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP));
+    check(!composer.emojiShown, "Tapping the composer while searching emoji must close the panel");
+    check(composer.emojiKeyboardFrameLayout.onPreDraw(),
+      "An IME that stays open for the composer must not wait for another visibility callback");
+    callback.onEnd(composer.input.opening);
+    root.frame();
 
     composer.input.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP));
     check(callback.isRunning(), "A hidden emoji panel must not suppress ordinary keyboard opening");

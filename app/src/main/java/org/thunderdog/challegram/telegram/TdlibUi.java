@@ -53,6 +53,7 @@ import org.thunderdog.challegram.MainActivity;
 import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.component.base.SettingView;
+import org.thunderdog.challegram.component.chat.ForumTopicTabsView;
 import org.thunderdog.challegram.component.chat.MessagesManager;
 import org.thunderdog.challegram.component.popups.ModernActionedLayout;
 import org.thunderdog.challegram.component.preview.PreviewLayout;
@@ -395,18 +396,30 @@ public class TdlibUi extends Handler {
 
     final String name = tdlib.senderName(senderId, true);
     final CharSequence text = Lang.pluralBold(R.string.QDeleteXMessagesFromY, deletingMessages.length, name);
+    final int banString = senderId.getConstructor() == TdApi.MessageSenderUser.CONSTRUCTOR ?
+      R.string.RestrictUser :
+      tdlib.isChannel(Td.getSenderId(senderId)) ? R.string.BanChannel : R.string.BanChat;
 
     SettingsWrap wrap = context.showSettings(new SettingsWrapBuilder(R.id.btn_deleteSupergroupMessages).setHeaderItem(
       new ListItem(ListItem.TYPE_INFO, R.id.text_title, 0, text, false)).setRawItems(
       new ListItem[] {
-        new ListItem(ListItem.TYPE_CHECKBOX_OPTION, R.id.btn_banMember, 0, senderId.getConstructor() == TdApi.MessageSenderUser.CONSTRUCTOR ? R.string.RestrictUser : tdlib.isChannel(((TdApi.MessageSenderChat) senderId).chatId) ? R.string.BanChannel : R.string.BanChat, false),
+        new ListItem(ListItem.TYPE_CHECKBOX_OPTION, R.id.btn_banMember, 0, banString, false),
         new ListItem(ListItem.TYPE_CHECKBOX_OPTION, R.id.btn_reportSpam, 0, R.string.ReportSpam, false),
         new ListItem(ListItem.TYPE_CHECKBOX_OPTION, R.id.btn_deleteAll, 0, Lang.getStringBold(R.string.DeleteAllFrom, name), false)
+      }).setOnSettingItemClick((view, settingsId, item, doneButton, adapter, window) -> {
+        boolean blockForever = adapter.getCheckIntResults().get(R.id.btn_reportSpam) != 0 &&
+          adapter.getCheckIntResults().get(R.id.btn_deleteAll) != 0;
+        int banIndex = adapter.indexOfViewById(R.id.btn_banMember);
+        int banLabel = blockForever ? R.string.BlockForever : banString;
+        if (banIndex != -1 && adapter.getItem(banIndex).setStringIfChanged(banLabel)) {
+          adapter.updateValuedSettingByPosition(banIndex);
+        }
       }).setIntDelegate((id, result) -> {
         if (id == R.id.btn_deleteSupergroupMessages) {
           boolean banUser = result.get(R.id.btn_banMember) != 0;
           boolean reportSpam = result.get(R.id.btn_reportSpam) != 0;
           boolean deleteAll = result.get(R.id.btn_deleteAll) != 0;
+          boolean blockForever = reportSpam && deleteAll;
 
           final long[] messageIds = TdExt.toMessageIdsMap(deletingMessages).valueAt(0);
 
@@ -414,6 +427,19 @@ public class TdlibUi extends Handler {
             tdlib.send(new TdApi.GetChatMember(chatId, senderId), (member, error) -> {
               if (error != null) {
                 UI.showError(error);
+              } else if (blockForever) {
+                TdApi.ChatMemberStatus bannedForever = new TdApi.ChatMemberStatusBanned();
+                tdlib.setChatMemberStatus(
+                  chatId,
+                  senderId,
+                  bannedForever,
+                  member.status,
+                  (isBanned, banError, failedToAddMember) -> {
+                    if (banError != null) {
+                      UI.showError(banError);
+                    }
+                  }
+                );
               } else {
                 context.runOnUiThreadOptional(() -> {
                   TdApi.ChatMemberStatus myStatus = tdlib.chatStatus(chatId);
@@ -2131,6 +2157,17 @@ public class TdlibUi extends Handler {
     });
   }
 
+  private static int forumTabTopicId (@Nullable TdApi.MessageTopic topicId) {
+    return topicId instanceof TdApi.MessageTopicForum ?
+      ((TdApi.MessageTopicForum) topicId).forumTopicId : ForumTopicTabsView.ALL_TOPICS;
+  }
+
+  /** Returns the tab last selected in a forum with topic tabs. A deleted topic falls back to all messages once opened. */
+  private @Nullable TdApi.MessageTopic lastForumTab (long chatId) {
+    int forumTopicId = tdlib.settings().getForumLastTab(chatId);
+    return forumTopicId != ForumTopicTabsView.ALL_TOPICS ? new TdApi.MessageTopicForum(forumTopicId) : null;
+  }
+
   public void openChat (final TdlibDelegate context, final @NonNull TdApi.Chat chatFinal, final @Nullable ChatOpenParameters params) {
     if (params != null && params.highlightMessageId != null) {
       params.highlightMessageId = new MessageId(chatFinal.id, params.highlightMessageId.getMessageId(), params.highlightMessageId.getOtherMessageIds());
@@ -2243,7 +2280,7 @@ public class TdlibUi extends Handler {
     final boolean onlyScheduled = (options & CHAT_OPTION_SCHEDULED_MESSAGES) != 0;
     final TdApi.InternalLinkTypeVideoChat voiceChatInvitation = params != null ? params.videoChatOrLiveStreamInvitation : null;
     final ThreadInfo messageThread = params != null ? params.threadInfo : null;
-    final TdApi.MessageTopic messageTopicId = params != null ? params.messageTopicId : null;
+    final TdApi.MessageTopic requestedTopicId = params != null ? params.messageTopicId : null;
     final TdApi.SearchMessagesFilter filter = params != null ? params.filter : null;
     final MessagesController.Referrer referrer = params != null && !StringUtils.isEmpty(params.inviteLink) ? new MessagesController.Referrer(params.inviteLink) : null;
     final TdApi.FormattedText forceDraft = params != null && !Td.isEmpty(params.fillDraft) ? params.fillDraft : null;
@@ -2254,10 +2291,10 @@ public class TdlibUi extends Handler {
       return;
     }
 
-    // Quoted replies need a destination topic even when the forum is viewed as a chat.
-    boolean privateChatWithTopics = tdlib.isPrivateChatWithTopics(chat);
-    if (tdlib.hasTopics(chat) && messageThread == null && messageTopicId == null &&
-        (privateChatWithTopics || chat.viewAsTopics || shareItem instanceof MessagesController.ReplyInfo)) {
+    // Chats with topic tabs, including chats with bots, show their topics above the messages instead of a list.
+    // Quoted replies still need a destination topic, whatever the layout.
+    if (tdlib.hasTopics(chat) && messageThread == null && requestedTopicId == null &&
+        ((chat.viewAsTopics && !tdlib.hasTopicTabs(chat)) || shareItem instanceof MessagesController.ReplyInfo)) {
       ForumTopicsController listController = new ForumTopicsController(context.context(), context.tdlib());
       listController.setArguments(new ForumTopicsController.Arguments(chat).setShareItem(shareItem));
 
@@ -2274,6 +2311,16 @@ public class TdlibUi extends Handler {
         params.onDone();
       }
       return;
+    }
+
+    // Forums with topic tabs open where they were left, unless a topic or a message is requested.
+    final boolean openForumTabs = tdlib.hasTopicTabs(chat) && messageThread == null && !onlyScheduled && filter == null;
+    final boolean highlightRequested = params != null && params.highlightSet;
+    final TdApi.MessageTopic messageTopicId;
+    if (openForumTabs && requestedTopicId == null && !highlightRequested) {
+      messageTopicId = lastForumTab(chat.id);
+    } else {
+      messageTopicId = requestedTopicId;
     }
 
     if ((options & CHAT_OPTION_OPEN_DIRECT_MESSAGES_CHAT) != 0) {
@@ -2300,6 +2347,21 @@ public class TdlibUi extends Handler {
     }
 
     final boolean isSelfChat = tdlib.isSelfChat(chat.id);
+
+    if (openForumTabs && context instanceof MessagesController && ((MessagesController) context).isShowingForumTabs(chat.id) &&
+        shareItem == null && voiceChatInvitation == null && forceDraft == null &&
+        !BitwiseUtils.hasFlag(options, CHAT_OPTION_OPEN_PROFILE_IF_DUPLICATE)) {
+      // A link into the forum shown with tabs switches its tab in place.
+      ((MessagesController) context).openForumTab(forumTabTopicId(messageTopicId), null,
+        highlightRequested ? highlightMessageId : null, highlightMode, urlOpenParameters);
+      if (after != null) {
+        after.runWithLong(chat.id);
+      }
+      if (params != null) {
+        params.onDone();
+      }
+      return;
+    }
 
     boolean doneOpen = false;
     if (context instanceof MessagesController && !((MessagesController) context).inPreviewMode() && ((MessagesController) context).compareChat(chat.id, messageThread, messageTopicId, onlyScheduled)) {
@@ -2403,6 +2465,8 @@ public class TdlibUi extends Handler {
     final MessagesController.Arguments arguments;
     if (params != null && !StringUtils.isEmpty(params.searchQuery) && params.foundMessage != null) {
       arguments = new MessagesController.Arguments(chatList, chat, messageThread, messageTopicId, highlightMessageId, highlightMode, filter, params.foundMessage, params.searchQuery);
+    } else if (openForumTabs && !highlightRequested) {
+      arguments = MessagesController.Arguments.forForumTab(tdlib, chatList, chat, forumTabTopicId(messageTopicId), null);
     } else if (highlightMessageId != null) {
       arguments = new MessagesController.Arguments(chatList, chat, messageThread, messageTopicId, highlightMessageId, highlightMode, filter);
     } else {
@@ -4325,6 +4389,7 @@ public class TdlibUi extends Handler {
       case TdApi.InternalLinkTypePremiumFeaturesPage.CONSTRUCTOR:
       case TdApi.InternalLinkTypePremiumGiftPurchase.CONSTRUCTOR:
       case TdApi.InternalLinkTypeRequestManagedBot.CONSTRUCTOR:
+      case TdApi.InternalLinkTypeBotInvite.CONSTRUCTOR:
       case TdApi.InternalLinkTypeSavedMessages.CONSTRUCTOR:
       case TdApi.InternalLinkTypeSearch.CONSTRUCTOR:
       case TdApi.InternalLinkTypeStarPurchase.CONSTRUCTOR:
@@ -4450,7 +4515,7 @@ public class TdlibUi extends Handler {
         return; // async
       }
       default: {
-        Td.assertInternalLinkType_c232a5d5();
+        Td.assertInternalLinkType_166bd314();
         throw Td.unsupported(linkType);
       }
     }

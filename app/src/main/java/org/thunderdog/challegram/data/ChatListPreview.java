@@ -56,6 +56,7 @@ public final class ChatListPreview {
     } else if (!Td.isProximityAlertTriggered(message.content)) {
       return listMode == Settings.CHAT_MODE_2LINE &&
         Td.getMessageAuthorId(message) == message.chatId &&
+        tdlib.isMultiChat(message.chatId) &&
         StringUtils.isEmpty(message.authorSignature) ?
         Lang.getString(R.string.FromAnonymous) :
         tdlib.senderName(message, false, listMode == Settings.CHAT_MODE_2LINE);

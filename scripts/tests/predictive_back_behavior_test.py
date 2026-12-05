@@ -83,6 +83,7 @@ public class PredictiveBackLayersTest {
     boolean popup;
     int focuses, blurs;
     View getValue() { return view; }
+    View getNavigationLayerView() { return getValue(); }
     boolean usePopupMode() { return popup; }
     boolean allowLayerTypeChanges() { return true; }
     boolean useDropShadow() { return true; }

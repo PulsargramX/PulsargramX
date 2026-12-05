@@ -136,6 +136,7 @@ import org.thunderdog.challegram.widget.rtl.RtlViewPager;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -2010,7 +2011,8 @@ public class ProfileController extends ViewController<ProfileController.Args> im
           itemId == R.id.btn_toggleJoinByRequest ||
           itemId == R.id.btn_toggleAggressiveAntiSpam ||
           itemId == R.id.btn_toggleHideMembers ||
-          itemId == R.id.btn_toggleForum) {
+          itemId == R.id.btn_toggleForum ||
+          itemId == R.id.btn_toggleForumTabs) {
           view.getToggler().setRadioEnabled(item.isSelected(), isUpdate);
         }
         if (item.getViewType() == ListItem.TYPE_RADIO_SETTING) {
@@ -3074,10 +3076,46 @@ public class ProfileController extends ViewController<ProfileController.Args> im
     return !StringUtils.isEmpty(getDescriptionValue());
   }
 
+  /**
+   * TDLib removes external links and email addresses from the bios of users without
+   * Telegram Premium, leaving them as plain text. Detect them again so they can be opened.
+   */
+  private static TdApi.FormattedText restoreBioLinks (TdApi.FormattedText bio) {
+    TdApi.TextEntity[] found = Td.findEntities(bio.text, (e) ->
+      e.type.getConstructor() == TdApi.TextEntityTypeUrl.CONSTRUCTOR ||
+      e.type.getConstructor() == TdApi.TextEntityTypeEmailAddress.CONSTRUCTOR
+    );
+    if (found == null || found.length == 0) {
+      return bio;
+    }
+    TdApi.TextEntity[] existing = bio.entities != null ? bio.entities : new TdApi.TextEntity[0];
+    List<TdApi.TextEntity> entities = new ArrayList<>(existing.length + found.length);
+    Collections.addAll(entities, existing);
+    boolean added = false;
+    for (TdApi.TextEntity entity : found) {
+      boolean overlaps = false;
+      for (TdApi.TextEntity other : existing) {
+        if (entity.offset < other.offset + other.length && other.offset < entity.offset + entity.length) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (!overlaps) {
+        entities.add(entity);
+        added = true;
+      }
+    }
+    if (!added) {
+      return bio;
+    }
+    Collections.sort(entities, (a, b) -> Integer.compare(a.offset, b.offset));
+    return new TdApi.FormattedText(bio.text, entities.toArray(new TdApi.TextEntity[0]));
+  }
+
   private boolean setDescription () {
     if (userFull != null) {
       if (!Td.isEmpty(userFull.bio)) {
-        return setDescription(userFull.bio);
+        return setDescription(restoreBioLinks(userFull.bio));
       }
       if (userFull.botInfo != null) {
         return setDescription(userFull.botInfo.shortDescription);
@@ -3687,6 +3725,30 @@ public class ProfileController extends ViewController<ProfileController.Args> im
     if (supergroup != null && TD.isCreator(supergroup.status)) {
       boolean newValue = baseAdapter.toggleView(v);
       toggleForumItem.setSelected(newValue);
+      // The layout of topics only applies while topics are enabled.
+      if (newValue) {
+        int insertIndex = baseAdapter.indexOfView(toggleForumItem);
+        if (insertIndex != -1 && baseAdapter.indexOfView(toggleForumTabsItem) == -1) {
+          baseAdapter.addItems(insertIndex + 1,
+            new ListItem(ListItem.TYPE_SEPARATOR_FULL),
+            toggleForumTabsItem
+          );
+        }
+      } else {
+        int deleteIndex = baseAdapter.indexOfView(toggleForumTabsItem);
+        if (deleteIndex != -1) {
+          baseAdapter.removeRange(deleteIndex - 1, 2);
+        }
+      }
+      onItemsHeightProbablyChanged();
+      checkDoneButton();
+    }
+  }
+
+  private void toggleForumTabs (View v) {
+    if (supergroup != null && TD.isCreator(supergroup.status)) {
+      boolean newValue = baseAdapter.toggleView(v);
+      toggleForumTabsItem.setSelected(newValue);
       checkDoneButton();
     }
   }
@@ -4054,9 +4116,14 @@ public class ProfileController extends ViewController<ProfileController.Args> im
   }
 
   private boolean hasForumChanges () {
-    boolean originalValue = supergroup != null && supergroup.isForum;
-    boolean forumChanged = toggleForumItem != null && originalValue != toggleForumItem.isSelected();
-    return forumChanged;
+    if (toggleForumItem == null || supergroup == null) {
+      return false;
+    }
+    boolean isForum = toggleForumItem.isSelected();
+    if (supergroup.isForum != isForum) {
+      return true;
+    }
+    return isForum && toggleForumTabsItem != null && supergroup.hasForumTabs != toggleForumTabsItem.isSelected();
   }
 
   private boolean hasTtlChanges () {
@@ -4167,7 +4234,10 @@ public class ProfileController extends ViewController<ProfileController.Args> im
 
     if (hasForumChanges) {
       boolean isForum = toggleForumItem.isSelected();
-      changes.add(new TdApi.ToggleSupergroupIsForum(ChatId.toSupergroupId(chat.id), isForum, false, false));
+      boolean hasTabs = isForum && toggleForumTabsItem != null && toggleForumTabsItem.isSelected();
+      // Keep a sidebar chosen in another app, unless tabs replace it.
+      boolean hasSidebar = isForum && !hasTabs && supergroup != null && supergroup.hasForumSidebar;
+      changes.add(new TdApi.ToggleSupergroupIsForum(ChatId.toSupergroupId(chat.id), isForum, hasTabs, hasSidebar));
     }
 
     if (hasSignMessagesChanges || hasShowAuthorsChanges) {
@@ -4278,6 +4348,7 @@ public class ProfileController extends ViewController<ProfileController.Args> im
   }
 
   private ListItem slowModeItem, slowModeDescItem;
+  private ListItem toggleForumTabsItem;
   private ListItem aggressiveAntiSpamItem, hideMembersItem, toggleForumItem,
     toggleJoinByRequestItem, toggleHasProtectionItem, toggleSignMessagesItem, toggleShowAuthorsItem;
   private ListItem ttlItem, ttlDescItem;
@@ -4499,6 +4570,11 @@ public class ProfileController extends ViewController<ProfileController.Args> im
       boolean isForum = supergroup.isForum;
       items.add(new ListItem(ListItem.TYPE_SHADOW_TOP));
       items.add(toggleForumItem = new ListItem(ListItem.TYPE_RADIO_SETTING, R.id.btn_toggleForum, 0, R.string.EnableTopics, isForum));
+      toggleForumTabsItem = new ListItem(ListItem.TYPE_RADIO_SETTING, R.id.btn_toggleForumTabs, 0, R.string.TopicsAsTabs, isForum && supergroup.hasForumTabs);
+      if (isForum) {
+        items.add(new ListItem(ListItem.TYPE_SEPARATOR_FULL));
+        items.add(toggleForumTabsItem);
+      }
       items.add(new ListItem(ListItem.TYPE_SHADOW_BOTTOM));
       items.add(new ListItem(ListItem.TYPE_DESCRIPTION, 0, 0, R.string.EnableTopicsDesc));
     }
@@ -5354,6 +5430,8 @@ public class ProfileController extends ViewController<ProfileController.Args> im
       toggleHideMembers(v);
     } else if (viewId == R.id.btn_toggleForum) {
       toggleForum(v);
+    } else if (viewId == R.id.btn_toggleForumTabs) {
+      toggleForumTabs(v);
     } else if (viewId == R.id.btn_toggleProtection) {
       toggleContentProtection(v);
     } else if (viewId == R.id.btn_toggleJoinByRequest) {

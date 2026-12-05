@@ -1207,6 +1207,13 @@
   <string name="OnlyIfSilent">Only on silent</string>
   <string name="NoStickerSets">No sticker sets installed</string>
   <string name="NoEmojiSetsFound">No emoji status found</string>
+  <string name="SearchEmojiHint">Search emoji</string>
+  <string name="SearchStickersHint">Search stickers</string>
+  <string name="SearchEmojiInfo">Type a keyword or pick a category</string>
+  <string name="SearchStickersInfo">Search by emoji, keyword, set name or link</string>
+  <string name="NoEmojiFound">No emoji found</string>
+  <string name="NoStickersFound">No stickers found</string>
+  <string name="SearchResultCustomEmoji">Custom Emoji</string>
   <string name="NoMasks">No masks installed</string>
   <string name="ArchivedStickersInfo">You can have up to %1$s sticker sets installed. Unused stickers are archived when you install new sets.</string>
   <string name="MasksHint">In future versions, you will be able to add masks to photos and videos you send.</string>
@@ -2329,6 +2336,7 @@
   <string name="EditGroupRestrictions">Edit Group Restrictions</string>
   <string name="EditChannelRestrictions">Edit Channel Restrictions</string>
   <string name="RestrictUser">Restrict user</string>
+  <string name="BlockForever">Block forever</string>
   <string name="BanChat">Ban group</string>
   <string name="BanChannel">Ban channel</string>
   <string name="BanChatHint">Granular control over permissions is not available when restricting groups.</string>
@@ -2622,6 +2630,12 @@
   <string name="TopicNameHint">Enter topic name</string>
   <string name="EnableTopics">Topics</string>
   <string name="EnableTopicsDesc">Enable topics to organize discussions in this group. Only the group owner can toggle this setting.</string>
+  <string name="TopicsAsTabs">Show topics as tabs</string>
+  <string name="AllTopics">All</string>
+  <string name="BotNewChat">New chat</string>
+  <string name="BotNewChatMedia">Media</string>
+  <string name="BotNewThread">New thread</string>
+  <string name="BotNewThreadHint">Type any message to start a new thread.</string>
   <string name="TabInfo">Group Info</string>
   <string name="TopicWasCreated">Topic created</string>
   <string name="TopicWasRenamed">Topic renamed to %1$s</string>
@@ -5908,6 +5922,10 @@
   <string name="LinkPreviewMinimized">Link preview media will be minimized</string>
   <string name="LinkPreviewShowAbove">Link preview will appear above the text</string>
   <string name="LinkPreviewShowBelow">Link preview will appear below the text</string>
+  <string name="InputQuoteCollapsedHint">Quote will appear collapsed in the message</string>
+  <string name="InputQuoteExpandedHint">Quote will appear expanded in the message</string>
+  <string name="InputQuoteCollapsedTutorial">Quote will appear collapsed in the message. Tap to change.</string>
+  <string name="InputQuoteExpandedTutorial">Quote will appear expanded in the message. Tap to change.</string>
 
   <string name="ReplyMessageDeletedHint">This message is a reply to the message that was deleted.</string>
   <string name="AnotherChatReplyHint">This message is from another chat. Tap again to view.</string>

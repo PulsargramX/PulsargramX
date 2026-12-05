@@ -78,12 +78,11 @@ def read_properties(path):
   return properties
 
 
-def local_signing_config(root, edition="personal"):
+def local_signing_config(root, key="keystore.file"):
   root = Path(root).resolve()
   local = read_properties(root / "local.properties")
   version = read_properties(root / "version.properties")
-  key = "keystore.file" if edition == "personal" else "app.public.keystore_file"
-  require(local.get(key), "Configure a separate signing key for the selected edition")
+  require(local.get(key), f"Configure {key} in local.properties")
   signing = read_properties(root / local[key])
   keystore = root / signing["keystore.file"]
   require(keystore.is_file(), "Release signing keystore does not exist")
@@ -128,6 +127,13 @@ def manifest(build_tools, apk):
   return package.group(1), int(package.group(2))
 
 
+def label(build_tools, apk):
+  report = output(str(build_tools / "aapt2"), "dump", "badging", str(apk))
+  match = re.search(r"^application-label:'([^']*)'", report, re.M)
+  require(match, "Cannot read APK application name")
+  return match.group(1)
+
+
 def only_file(directory, pattern):
   matches = list(directory.rglob(pattern))
   require(len(matches) == 1, f"Expected one {pattern} under {directory}")
@@ -150,9 +156,9 @@ def verify_tdlib(root, apk):
   print(f"Verified packaged TDLib revision: {expected}")
 
 
-def verify_profiles(root, apk, variant="publicLatestRelease"):
+def verify_profiles(root, apk, variant="latestRelease"):
   intermediates = root / "app/build/intermediates"
-  match = re.fullmatch(r"(?:public|personal)([A-Z][a-z]*)Release", variant)
+  match = re.fullmatch(r"([a-z]+)Release", variant)
   require(match is not None, "Unsupported release variant for profile verification")
   sdk = match.group(1).lower()
   saved = root / f"app/src/{sdk}Release/generated/baselineProfiles"
@@ -190,9 +196,12 @@ def main(argv=None):
   parser.add_argument("apk", type=Path)
   parser.add_argument("--build-tools", type=Path)
   parser.add_argument("--expected-certificate")
-  parser.add_argument("--expected-package")
-  parser.add_argument("--edition", choices=("public", "personal"), default="public")
-  parser.add_argument("--variant")
+  parser.add_argument("--expected-package",
+                      help="defaults to app.id of the project's local.properties")
+  parser.add_argument("--expected-name", help="expected application label")
+  parser.add_argument("--variant", default="latestRelease")
+  parser.add_argument("--denylist", type=Path,
+                      help="denylist file for scan-denylist.py; RELEASE_DENYLIST also enables it")
   parser.add_argument("--project-root", type=Path,
                       default=Path(__file__).resolve().parent.parent)
   parser.add_argument("--local-signing-config", action="store_true",
@@ -201,7 +210,7 @@ def main(argv=None):
   args = parser.parse_args(argv)
   root = args.project_root.resolve()
   if args.local_signing_config:
-    local_build_tools, local_certificate = local_signing_config(root, args.edition)
+    local_build_tools, local_certificate = local_signing_config(root)
     args.build_tools = args.build_tools or local_build_tools
     args.expected_certificate = args.expected_certificate or local_certificate
   if args.build_tools is None or args.expected_certificate is None:
@@ -211,9 +220,12 @@ def main(argv=None):
   certificate = signer(args.build_tools, args.apk)
   require(certificate == args.expected_certificate.lower(), "APK signing certificate changed")
   package, version = manifest(args.build_tools, args.apk)
-  expected_package = args.expected_package or ("com.pulsargram.x" if args.edition == "public"
-    else read_properties(root / "local.properties")["app.id"])
-  require(package == expected_package, "Release package differs from the selected edition")
+  expected_package = (args.expected_package or
+                      read_properties(root / "local.properties")["app.id"])
+  require(package == expected_package, "Release package differs from the expected package")
+  if args.expected_name:
+    require(label(args.build_tools, args.apk) == args.expected_name,
+            "Release application name differs from the expected name")
   properties = read_properties(root / "version.properties")
   require(version // 1000 == int(properties["version.app"]), "Incorrect release version code")
 
@@ -226,14 +238,13 @@ def main(argv=None):
     print(f"Update identity verified: {old_version} -> {version}")
 
   verify_tdlib(root, args.apk)
-  verify_profiles(root, args.apk, args.variant or args.edition + "LatestRelease")
-  if args.edition == "public":
-    audit_command = [sys.executable, str(root / "scripts/verify-public.py"),
-                     "--apk", str(args.apk), "--build-tools", str(args.build_tools)]
-    forbidden_file = root / ".personal/forbidden.txt"
-    if forbidden_file.is_file():
-      audit_command.extend(["--forbidden-file", str(forbidden_file)])
-    subprocess.run(audit_command, check=True)
+  verify_profiles(root, args.apk, args.variant)
+  if args.denylist or os.environ.get("RELEASE_DENYLIST", "").strip():
+    scan_command = [sys.executable, str(root / "scripts/scan-denylist.py"),
+                    "--apk", str(args.apk), "--build-tools", str(args.build_tools)]
+    if args.denylist:
+      scan_command.extend(["--denylist", str(args.denylist)])
+    subprocess.run(scan_command, check=True)
   print(f"Verified signed release: {package}, version code {version}")
 
 

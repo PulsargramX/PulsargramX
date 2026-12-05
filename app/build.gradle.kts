@@ -19,41 +19,27 @@ plugins {
 }
 
 val config = tgxConfig.config.get()
-val localConfig = loadProperties(project.isolated.rootProject.projectDirectory.file("local.properties").asFile)
-val publicApplicationId = "com.pulsargram.x"
-val publicApplicationName = "Pulsargram X"
-val publicSourcesUrl = localConfig.getProperty("app.public.sources_url", "").trimEnd('/')
-val personalDirectory = project.isolated.rootProject.projectDirectory.dir(".personal").asFile
-val personalAvailable = personalDirectory.resolve(
-  "java/org/thunderdog/challegram/config/ClientPolicy.java"
-).isFile && System.getenv("GITHUB_ACTIONS") != "true"
-val selectedEdition = providers.gradleProperty("client.edition").orElse("public").get()
-require(selectedEdition in setOf("public", "personal")) { "Unknown client.edition" }
-require(selectedEdition != "personal" || personalAvailable) {
-  "The personal edition requires the local .personal source overlay and cannot run in CI"
-}
 val tgxGit = providers.of(GitInformationSource::class) {
   parameters.module = layout.projectDirectory
 }.get()
-val validatePublicConfiguration = tasks.register("validatePublicConfiguration") {
-  val repositoryUrl = publicSourcesUrl
+val validateSourcesUrl = tasks.register("validateSourcesUrl") {
+  val repositoryUrl = config.sourceCodeUrl.trimEnd('/')
   val gitRemote = tgxGit.remoteUrl.removeSuffix(".git").trimEnd('/')
   inputs.property("sourcesUrl", repositoryUrl)
   inputs.property("gitRemote", gitRemote)
   doLast {
     require(repositoryUrl.matches(Regex("https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) {
-      "Set app.public.sources_url to the public source repository"
+      "Set app.sources_url to the GitHub repository of this build"
     }
+    // Release builds link to their commit, which must exist in that repository.
     require(gitRemote.equals(repositoryUrl, ignoreCase = true)) {
-      "Build the public edition from its separate public source checkout"
+      "app.sources_url must match the git remote of this checkout"
     }
   }
 }
-val customGoogleServices = if (selectedEdition == "personal") {
-  personalDirectory.resolve("google-services.json")
-} else {
-  file("src/public/google-services.json")
-}
+val customGoogleServices = config.googleServicesFile?.let {
+  project.isolated.rootProject.projectDirectory.file(it).asFile
+} ?: file("google-services.json")
 val hasFirebaseMessaging = hasGoogleServicesClient(customGoogleServices, config.applicationId)
 if (!hasFirebaseMessaging) {
   logger.warn("Firebase configuration has no client for ${config.applicationId}")
@@ -161,11 +147,7 @@ val validateApiTokens = tasks.register<ValidateApiTokensTask>("validateApiTokens
   applicationId.set(
     config.applicationId
   )
-  googleServicesJson.set(if (selectedEdition == "personal") {
-    project.isolated.rootProject.projectDirectory.file(".personal/google-services.json")
-  } else {
-    layout.projectDirectory.file("src/public/google-services.json")
-  })
+  googleServicesJson.fileValue(customGoogleServices)
 }
 val fetchLocalizedStrings = tasks.register<FetchLocalizedStringsTask>("fetchLocalizedStrings") {
   group = "Setup"
@@ -227,6 +209,31 @@ val patchOpusTask = tasks.register<PatchOpusTask>(
   })
   outputDir.set(layout.buildDirectory.dir(
     "generated/tgx/opus"
+  ))
+  dependsOn(validateGitSetupTask)
+}
+
+val patchFfmpegTask = tasks.register<PatchFfmpegTask>(
+  "patchFfmpeg"
+) {
+  group = "Setup"
+  description = "Creates a patched copy of FFmpeg"
+  inputDir.set(layout.projectDirectory.dir(
+    "jni/third_party/ffmpeg"
+  ))
+  inputSources.from(inputDir.asFileTree.matching {
+    exclude(".git")
+  })
+  patches.from(layout.projectDirectory.dir("jni/patches/ffmpeg").asFileTree.matching {
+    include("*.patch")
+  })
+  revision.set(providers.of(GitInformationSource::class) {
+    parameters.module = layout.projectDirectory.dir("jni/third_party/ffmpeg")
+  }.map {
+    it.commitHashLong
+  })
+  outputDir.set(layout.buildDirectory.dir(
+    "generated/tgx/ffmpeg-source"
   ))
   dependsOn(validateGitSetupTask)
 }
@@ -309,16 +316,23 @@ val buildTlottieTasks = Sdk.VARIANTS.values.filter {
       })
       sdkFlavor.set(sdkVariant.flavor)
       abi.set(abiFilter)
+      // Branch protection builds core and alloc, and a build script of their dependencies is a
+      // program of the host, which Rust for Windows links only with Visual Studio
+      val isProtected = sdkVariant.usesBranchProtection && abiFilter == "arm64-v8a" &&
+        !hostTag.get().startsWith("windows")
+      branchProtection.set(isProtected)
       // Optimizations guided by the profile of drawing on a device of the ABI, see
       // generateTlottieProfile
-      val profileFile = layout.projectDirectory.file("jni/tlottie/${abiFilter}.profdata")
+      val profileName = if (isProtected) "$abiFilter-protected" else abiFilter
+      val profileFile = layout.projectDirectory.file("jni/tlottie/${profileName}.profdata")
       if (profileFile.asFile.exists()) {
         profile.set(profileFile)
         profiles.set(layout.projectDirectory.file("jni/tlottie/profiles.properties"))
       }
-      // Output
+      // Output, shared by flavors with the same options
+      val buildFolder = if (isProtected) "protected" else "plain"
       buildDir.set(layout.buildDirectory.dir(
-        "generated/tgx/tlottie-build/${abiFilter}"
+        "generated/tgx/tlottie-build/${buildFolder}/${abiFilter}"
       ))
       outputDir.set(layout.buildDirectory.dir(
         "generated/tgx/tlottie/${sdkVariant.flavor}/${abiFilter}"
@@ -337,12 +351,24 @@ val buildTlottieTask = tasks.register("buildTlottie") {
 // Profiles of drawing of tlottie, made by hand on a device of the ABI after updates of tlottie or
 // Rust, e.g. ANDROID_SERIAL=<device> ./gradlew ":app:generateTlottieProfile[arm64-v8a]"
 // -Ptlottie.samples=<folder with emoji, sticker and effect>. x86 and x86_64 have no device to make
-// them on
+// them on. arm64-v8a-protected is that of flavors with branch protection, of an archive that the
+// host of releases built
 val tlottieSamples = providers.gradleProperty("tlottie.samples").map { File(it) }
-listOf("arm64-v8a", "armeabi-v7a").filter { it in globalAbiFilters }.forEach { abiFilter ->
-  tasks.register<GenerateTlottieProfileTask>("generateTlottieProfile[$abiFilter]") {
+val tlottieArchive = providers.gradleProperty("tlottie.archive").map { File(it) }
+val tlottieProfiler = providers.gradleProperty("tlottie.profiler").map { File(it) }
+val tlottieHost = providers.gradleProperty("tlottie.host")
+listOf("arm64-v8a", "arm64-v8a-protected", "armeabi-v7a").filter {
+  it.removeSuffix("-protected") in globalAbiFilters
+}.forEach { name ->
+  val abiFilter = name.removeSuffix("-protected")
+  tasks.register<GenerateTlottieProfileTask>("generateTlottieProfile[$name]") {
     group = "Setup"
-    description = "Makes the profile of drawing of tlottie for $abiFilter on a connected device"
+    description = "Makes the profile of drawing of tlottie for $name on a connected device"
+    profileName.set(name)
+    branchProtection.set(name != abiFilter)
+    archive.fileProvider(tlottieArchive)
+    archiveProfiler.fileProvider(tlottieProfiler)
+    archiveHost.set(tlottieHost)
     sdkDir.set(File(config.sdkDir))
     ndkVersion.set(config.build.primaryNdkVersion)
     hostTag.set(findHostTag())
@@ -352,9 +378,9 @@ listOf("arm64-v8a", "armeabi-v7a").filter { it in globalAbiFilters }.forEach { a
     inputDir.set(layout.projectDirectory.dir("jni/third_party/tlottie"))
     runner.set(layout.projectDirectory.file("jni/tlottie/profile.c"))
     samples.fileProvider(tlottieSamples)
-    profile.set(layout.projectDirectory.file("jni/tlottie/$abiFilter.profdata"))
+    profile.set(layout.projectDirectory.file("jni/tlottie/$name.profdata"))
     profiles.set(layout.projectDirectory.file("jni/tlottie/profiles.properties"))
-    buildDir.set(layout.buildDirectory.dir("generated/tgx/tlottie-profile/$abiFilter"))
+    buildDir.set(layout.buildDirectory.dir("generated/tgx/tlottie-profile/$name"))
   }
 }
 
@@ -374,12 +400,11 @@ val buildFfmpegTasks = Sdk.VARIANTS.values.filter {
       ndkVersion.set(android.ndkVersion)
       hostTag.set(findHostTag())
       // Input
-      inputDir.set(layout.projectDirectory.dir(
-        "jni/third_party/ffmpeg"
-      ))
+      inputDir.set(patchFfmpegTask.flatMap {
+        it.outputDir
+      })
       inputSources.from(inputDir.asFileTree.matching {
         exclude(
-          ".git",
           "doc",
           "tests",
           "*.md"
@@ -626,38 +651,12 @@ android {
     resValues = true
   }
 
-  flavorDimensions += arrayOf("EDITION", "SDK")
+  flavorDimensions += "SDK"
   androidComponents.disableRudimentaryVariants { sdkVariant ->
     sdkVariant.minSdk >= ndkMinSdkVersion &&
     (sdkVariant.usesLegacyNdk == useLegacyNdk || config.build.primaryNdkVersion == config.build.legacyNdkVersion)
   }
   productFlavors {
-    create("public") {
-      dimension = "EDITION"
-      isDefault = true
-      applicationId = publicApplicationId
-      resValue("string", "AppName", publicApplicationName)
-      resValue("string", "account_type", "$publicApplicationId.sync.account")
-      resValue("string", "content_authority", "$publicApplicationId.sync.provider")
-      buildConfigString("PROJECT_NAME", publicApplicationName)
-      buildConfigString("DOWNLOAD_URL", publicSourcesUrl)
-      buildConfigString("SOURCES_URL", publicSourcesUrl)
-      buildConfigString("REMOTE_URL", publicSourcesUrl)
-      buildConfigString("COMMIT_URL", "$publicSourcesUrl/tree/${tgxGit.commitHashLong}")
-      buildConfigField("long[]", "PULL_REQUEST_ID", "{}")
-      buildConfigField("long[]", "PULL_REQUEST_COMMIT_DATE", "{}")
-      for (name in arrayOf("PULL_REQUEST_COMMIT", "PULL_REQUEST_COMMIT_FULL",
-                          "PULL_REQUEST_URL", "PULL_REQUEST_AUTHOR")) {
-        buildConfigField("String[]", name, "{}")
-      }
-    }
-    create("personal") {
-      dimension = "EDITION"
-      sourceSets.getByName("personal") {
-        java.setSrcDirs(listOf(personalDirectory.resolve("java")))
-        res.setSrcDirs(listOf(personalDirectory.resolve("res")))
-      }
-    }
     Sdk.VARIANTS.forEach { (sdkIndex, variant) ->
       create(variant.flavor) {
         dimension = "SDK"
@@ -713,6 +712,7 @@ android {
             "-DCMAKE_C_FLAGS=-D_LARGEFILE_SOURCE=1 ${flags.joinToString(" ")}",
             "-DCMAKE_CXX_FLAGS=-std=c++17 ${flags.joinToString(" ")}",
             "-DTGX_FLAVOR=${variant.flavor}",
+            "-DTGX_BRANCH_PROTECTION=${if (variant.usesBranchProtection) "ON" else "OFF"}",
             "-DTGX_ROOT_DIR=${project.isolated.rootProject.projectDirectory.asFile.absoluteFile.invariantSeparatorsPath}",
             "-DFFMPEG_LIBS=${Config.FFMPEG_LIBS.joinToString(";")}"
           )
@@ -741,7 +741,6 @@ android {
 
         sourceSets.getByName(variant.flavor) {
           if (variant.usesBaselineProfile) {
-            // Both editions consume the saved SDK-specific profiles from upstream.
             baselineProfiles.directories += "src/${variant.flavor}Release/generated/baselineProfiles"
           }
           Config.ANDROIDX_MEDIA_EXTENSIONS.forEach { extension ->
@@ -804,15 +803,9 @@ android {
   }
 
   androidComponents {
-    beforeVariants { variant ->
-      val edition = variant.productFlavors.first { it.first == "EDITION" }.second
-      if (edition != selectedEdition || (edition == "personal" && !personalAvailable)) {
-        variant.enable = false
-      }
-    }
     onVariants(selector().withBuildType("release")) { variant ->
       if (!config.isExperimentalBuild) {
-        variant.lifecycleTasks.registerPreBuild(validateApiTokens)
+        variant.lifecycleTasks.registerPreBuild(validateApiTokens, validateSourcesUrl)
       }
       variant.sources.res?.addGeneratedSourceDirectory(
         fetchLocalizedStrings, FetchLocalizedStringsTask::resOutputDir
@@ -946,10 +939,6 @@ android {
     }
 
     onVariants { variant ->
-      val edition = variant.productFlavors.first { it.first == "EDITION" }.second
-      if (edition == "public") {
-        variant.lifecycleTasks.registerPreBuild(validatePublicConfiguration)
-      }
       val sdkFlavor = variant.productFlavors.first { it.first == "SDK" }.second
       val (sdk, sdkVariant) = Sdk.VARIANTS.entries.first { it.value.flavor == sdkFlavor }
 
@@ -999,7 +988,7 @@ android {
         val modifiedVersionName = "$baseVersionName.$baseVersionCode$flavorVersionNameSuffix$abiSuffix$buildTypeSuffix"
         output.versionName.set(modifiedVersionName)
 
-        val prefix = if (edition == "public") "Pulsargram-X" else config.outputFileNamePrefix
+        val prefix = config.outputFileNamePrefix
         val cleanVersionName = modifiedVersionName.replace(Regex("-arm(?=-|$)"), "")
         val fileName = "$prefix-$cleanVersionName"
         if (output is VariantOutputImpl) {
@@ -1119,7 +1108,7 @@ extensions.configure<BaselineProfileConsumerExtension> {
     Sdk.VARIANTS.values.filter {
       it.usesBaselineProfile
     }.forEach { variant ->
-      variants.create("${selectedEdition}${variant.flavor.uppercaseFirstChar()}Release")
+      variants.create("${variant.flavor}Release")
         .from(project(":tests:baseline-profile"))
     }
   }
@@ -1128,7 +1117,7 @@ extensions.configure<BaselineProfileConsumerExtension> {
 // Plugin merges and copies profiles of all release variants, which would leave empty folders in src for variants without profiles
 val variantsWithoutBaselineProfile = Sdk.VARIANTS.values.filter {
   !it.usesBaselineProfile
-}.map { "${selectedEdition.uppercaseFirstChar()}${it.flavor.uppercaseFirstChar()}Release" }
+}.map { "${it.flavor.uppercaseFirstChar()}Release" }
 tasks.named { name ->
   variantsWithoutBaselineProfile.any { name == "merge${it}BaselineProfile" || name == "copy${it}BaselineProfileIntoSrc" }
 }.configureEach {
@@ -1222,21 +1211,25 @@ dependencies {
   flavorImplementation(
     libs.androidx.camera.camera2.legacy,
     libs.androidx.camera.camera2.legacy,
+    libs.androidx.camera.camera2.marshmallow,
     libs.androidx.camera.camera2.latest
   )
   flavorImplementation(
     libs.androidx.camera.video.legacy,
     libs.androidx.camera.video.legacy,
+    libs.androidx.camera.video.marshmallow,
     libs.androidx.camera.video.latest
   )
   flavorImplementation(
     libs.androidx.camera.lifecycle.legacy,
     libs.androidx.camera.lifecycle.legacy,
+    libs.androidx.camera.lifecycle.marshmallow,
     libs.androidx.camera.lifecycle.latest
   )
   flavorImplementation(
     libs.androidx.camera.view.legacy,
     libs.androidx.camera.view.legacy,
+    libs.androidx.camera.view.marshmallow,
     libs.androidx.camera.view.latest
   )
   // Google Play Services: https://developers.google.com/android/guides/releases

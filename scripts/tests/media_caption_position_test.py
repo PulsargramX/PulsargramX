@@ -195,7 +195,9 @@ public class CaptionPositionTest {
     int height = 30;
     int getHeight() {return height;} int getLastLineWidth() {return 100;}
     boolean getLastLineIsRtl() {return false;}
+    boolean expandableQuote;
     boolean endsWithCodeBlock() {return false;}
+    boolean endsWithExpandableQuote() {return expandableQuote;}
     void setCodeBlockEnd(int end) {}
     int y, reserved;
     void draw(Canvas c, Object... args) {reserved = (int)args[2]; y = (int)args[3];}
@@ -267,6 +269,10 @@ public class CaptionPositionTest {
       check(layout.mosaicWrapper.y == 50 && layout.wrapper.y == 240, "Default caption follows media");
       check(layout.getContentHeight() == height + 6 && !layout.drawBubbleTimeOverContent(),
         "Only top captions lose 6dp of spacing; bottom captions keep their original layout");
+      check(layout.getBottomLineContentWidth() > 0, "Plain bottom caption can share a line with time");
+      layout.wrapper.expandableQuote = true;
+      check(layout.getBottomLineContentWidth() == -1, "Time sits below an expandable quote");
+      layout.wrapper.expandableQuote = false;
       ((TdApi.MessagePhoto)layout.msg.content).showCaptionAboveMedia = true;
       layout.checkCommonCaption(false);
     }

@@ -31,18 +31,10 @@ venv/
 *.session
 *.session-journal
 
-# Local coding-agent instructions
-AGENTS.md
-.codex/skills/update-telegram-x/
-
-# Local personal variant, credentials and branding
-/.personal/
-/.public-repo/
+# Release signing and Firebase configuration
 /keystore.properties
 /release.keystore
-
-# Per-edition Firebase configuration and generated release output
 /app/google-services.json
-/app/src/personal/
-/app/src/public/google-services.json
+
+# Generated release output
 /app/latestArm64/

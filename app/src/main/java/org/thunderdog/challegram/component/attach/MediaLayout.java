@@ -1149,7 +1149,12 @@ public class MediaLayout extends FrameLayoutFix implements
       if (showSlowModeRestriction(sendButton)) {
         return;
       }
-      sendCallback.onSendRequested(Td.newSendOptions(), false);
+      if (target != null) {
+        // A new thread of a chat with a bot is created before its first message.
+        target.runInSendTopic(() -> sendCallback.onSendRequested(Td.newSendOptions(), false));
+      } else {
+        sendCallback.onSendRequested(Td.newSendOptions(), false);
+      }
     }
   }
 

@@ -20,6 +20,7 @@ import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.collection.LongSparseArray;
+import androidx.collection.SparseArrayCompat;
 
 import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.BaseActivity;
@@ -39,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import me.vkryl.core.BitwiseUtils;
+import me.vkryl.core.collection.LongList;
 import me.vkryl.core.collection.LongSet;
 import me.vkryl.core.lambda.Destroyable;
 import me.vkryl.core.lambda.FutureBool;
@@ -105,6 +107,8 @@ public class TdlibMessageViewer {
     public final long chatId;
     public final long messageId;
     public final int date;
+    /** Forum topic of the message, or 0. */
+    public final int forumTopicId;
     public final boolean isSent, shouldRestrictScreenshots, isScreenshotSensitive, isSponsored;
     public final VisibilityState visibility = new VisibilityState(true);
     public @Flags long flags;
@@ -118,6 +122,8 @@ public class TdlibMessageViewer {
       this.viewId = viewId;
 
       this.date = message.date;
+      this.forumTopicId = message.topicId instanceof TdApi.MessageTopicForum ?
+        ((TdApi.MessageTopicForum) message.topicId).forumTopicId : 0;
       this.isSent = message.sendingState == null;
       this.isSponsored = false;
       this.shouldRestrictScreenshots = ClientPolicy.enforceProtection() && !message.canBeSaved;
@@ -131,6 +137,7 @@ public class TdlibMessageViewer {
       this.viewId = viewId;
 
       this.date = 0;
+      this.forumTopicId = 0;
       this.isSent = false;
       this.isSponsored = true;
       this.shouldRestrictScreenshots = false;
@@ -825,6 +832,38 @@ public class TdlibMessageViewer {
         final long chatId = visibleChat.chatId;
         final long[] messageIds = visibleChat.getMessageIds(true, true);
         viewMessagesImpl(chatId, messageIds, messageSource, forceRead, after);
+        if (messageSource.getConstructor() == TdApi.MessageSourceChatHistory.CONSTRUCTOR && context.tdlib.hasTopics(chatId)) {
+          viewForumTopicMessages(visibleChat, messageIds, forceRead);
+        }
+      }
+    }
+
+    /**
+     * Messages of all topics shown together are viewed as part of the chat, which only moves
+     * the chat's read position: topics are read only when their messages are viewed as theirs.
+     */
+    private void viewForumTopicMessages (VisibleChat visibleChat, long[] messageIds, boolean forceRead) {
+      SparseArrayCompat<LongList> topics = null;
+      for (long messageId : messageIds) {
+        VisibleMessage message = visibleChat.find(messageId);
+        if (message == null || message.forumTopicId == 0 || message.isSponsored) {
+          continue;
+        }
+        if (topics == null) {
+          topics = new SparseArrayCompat<>();
+        }
+        LongList ids = topics.get(message.forumTopicId);
+        if (ids == null) {
+          ids = new LongList(messageIds.length);
+          topics.put(message.forumTopicId, ids);
+        }
+        ids.append(messageId);
+      }
+      if (topics == null) {
+        return;
+      }
+      for (int i = 0; i < topics.size(); i++) {
+        viewMessagesImpl(visibleChat.chatId, topics.valueAt(i).get(), new TdApi.MessageSourceForumTopicHistory(), forceRead, null);
       }
     }
   }

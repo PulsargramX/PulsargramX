@@ -88,7 +88,7 @@ public class ImeAnimationTest {
     }
   }
   static class Composer extends BaseComposer {
-    boolean focused = true, commandsShown = true, commandsState = true, emojiShown;
+    boolean focused = true, commandsShown = true, commandsState = true, emojiShown, emojiSearchTyping;
     final Input inputView = new Input();
     final View keyboardWrapper = new View();
     final CommandKeyboardLayout keyboardLayout = new CommandKeyboardLayout();
@@ -96,6 +96,7 @@ public class ImeAnimationTest {
     final Tdlib tdlib = new Tdlib();
     final Chat chat = new Chat();
     boolean isFocused() { return focused; }
+    boolean isEmojiSearchTyping() { return emojiSearchTyping; }
     void closeEmojiKeyboard(boolean byKeyboardOpen) { emojiShown = false; }
     void updateCommandButton(int icon) {}
     void updateBottomWrapOffset() {}
@@ -115,6 +116,17 @@ public class ImeAnimationTest {
     check(!composer.commandsShown, "Opening the IME must close the bot panel");
     check(Keyboard.showRequests == 0, "An IME visibility callback must not request another opening");
     check(composer.keyboardLayout.onPreDraw(), "A hidden bot panel must not discard the opening frames");
+
+    composer = new Composer();
+    composer.commandsShown = false;
+    composer.emojiShown = true;
+    composer.emojiSearchTyping = true;
+    composer.onKeyboardStateChanged(true);
+    check(composer.emojiShown, "The IME opened for the emoji search must keep the panel above it");
+    composer.onKeyboardStateChanged(false);
+    composer.emojiSearchTyping = false;
+    composer.onKeyboardStateChanged(true);
+    check(!composer.emojiShown, "The IME opened for the message must still replace the emoji panel");
 
     composer = new Composer();
     composer.closeCommandsKeyboard(false);

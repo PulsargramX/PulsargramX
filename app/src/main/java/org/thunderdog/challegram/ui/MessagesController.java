@@ -93,6 +93,7 @@ import org.thunderdog.challegram.component.chat.AttachLinearLayout;
 import org.thunderdog.challegram.component.chat.AudioFile;
 import org.thunderdog.challegram.component.chat.ChatBottomBarView;
 import org.thunderdog.challegram.component.chat.ChatHeaderView;
+import org.thunderdog.challegram.component.chat.ForumTopicTabsView;
 import org.thunderdog.challegram.component.chat.ChatSearchMembersView;
 import org.thunderdog.challegram.component.chat.CircleCounterBadgeView;
 import org.thunderdog.challegram.component.chat.CommandKeyboardLayout;
@@ -492,7 +493,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
         }
       }, null, null);
     } else {
-      sendCallback.onSendRequested(initialSendOptions, false);
+      runInSendTopic(() -> sendCallback.onSendRequested(initialSendOptions, false));
     }
   }
 
@@ -814,7 +815,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
           if (event.getAction() == MotionEvent.ACTION_UP && isEnabled()) {
             // Android opens the IME inside super; prepare the panel swap before its insets.
             if (emojiShown) {
-              emojiKeyboardFrameLayout.prepareKeyboardShow();
+              if (!handOverEmojiSearchKeyboard()) {
+                emojiKeyboardFrameLayout.prepareKeyboardShow();
+              }
             } else if (commandsShown) {
               keyboardLayout.prepareKeyboardShow();
             }
@@ -973,7 +976,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
       }
     };
 
+    createForumTabs();
     topBar.initWithList(new CollapseListView.Item[] {
+      forumTabsItem,
       // TODO voice chat bar
       pinnedMessagesItem,
       requestsItem = new CollapseListView.ViewItem(requestsView, requestsViewHeight),
@@ -1923,6 +1928,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   @Nullable
   public final TdApi.MessageTopic getMessageTopicId () {
+    if (sendTopicOverride != null) {
+      return sendTopicOverride;
+    }
     return messageThread != null ? messageThread.getMessageTopicId() : messageTopicId;
   }
 
@@ -2749,6 +2757,39 @@ public class MessagesController extends ViewController<MessagesController.Argume
       return this;
     }
 
+    /**
+     * Opens a forum with topic tabs at one of its tabs: at the first unread message of a topic,
+     * where it was left, or at its last message.
+     *
+     * @param forumTopicId Topic to open, or 0 for messages of all topics.
+     * @param topic Known state of the topic, if any.
+     */
+    public static Arguments forForumTab (Tdlib tdlib, @Nullable TdApi.ChatList chatList, TdApi.Chat chat,
+                                         int forumTopicId, @Nullable TdApi.ForumTopic topic) {
+      if (forumTopicId == ForumTopicTabsView.ALL_TOPICS) {
+        return new Arguments(tdlib, chatList, chat, null, null, null);
+      }
+      if (topic == null) {
+        topic = tdlib.forumTopic(chat.id, forumTopicId);
+      }
+      TdApi.MessageTopic topicId = new TdApi.MessageTopicForum(forumTopicId);
+      MessageId highlightMessageId;
+      int highlightMode;
+      if (topic != null && topic.unreadCount > 0) {
+        highlightMessageId = new MessageId(chat.id, topic.lastReadInboxMessageId != 0 ?
+          topic.lastReadInboxMessageId : MessageId.fromServerMessageId(forumTopicId));
+        highlightMode = MessagesManager.HIGHLIGHT_MODE_UNREAD;
+      } else {
+        highlightMode = MessagesManager.getAnchorHighlightMode(tdlib.id(), chat, null, topicId);
+        highlightMessageId = MessagesManager.getAnchorMessageId(tdlib.id(), chat, null, topicId, highlightMode);
+        if (highlightMessageId == null) {
+          highlightMode = MessagesManager.HIGHLIGHT_MODE_NONE;
+        }
+      }
+      return new Arguments(chatList, chat, null, topicId, highlightMessageId, highlightMode, null)
+        .setForumTopic(topic);
+    }
+
     public Arguments setScheduled (boolean areScheduled) {
       if (areScheduled && messageThread != null) {
         throw new IllegalArgumentException();
@@ -2977,6 +3018,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
   private CancellableResultHandler adminsHandler;
 
   private void updateView () {
+    if (!forumTabSwitching) {
+      resetForumTabTransition();
+    }
     if (selectedMessageIds != null) {
       clearSelectedMessageIds();
     }
@@ -3025,9 +3069,20 @@ public class MessagesController extends ViewController<MessagesController.Argume
     if (forumTopic == null && messageTopicId != null &&
         messageTopicId.getConstructor() == TdApi.MessageTopicForum.CONSTRUCTOR) {
       long forumTopicId = ((TdApi.MessageTopicForum) messageTopicId).forumTopicId;
+      final TdApi.MessageTopic requestedTopicId = messageTopicId;
       tdlib.client().send(new TdApi.GetForumTopic(chat.id, (int) forumTopicId), result -> {
-        if (result.getConstructor() == TdApi.ForumTopic.CONSTRUCTOR) {
+        if (result.getConstructor() == TdApi.Error.CONSTRUCTOR) {
           runOnUiThreadOptional(() -> {
+            // A remembered tab may belong to a topic deleted since.
+            if (messageTopicId == requestedTopicId && forumTopic == null && needForumTabs()) {
+              openForumTab(ForumTopicTabsView.ALL_TOPICS, null, null, MessagesManager.HIGHLIGHT_MODE_NONE, null);
+            }
+          });
+        } else if (result.getConstructor() == TdApi.ForumTopic.CONSTRUCTOR) {
+          runOnUiThreadOptional(() -> {
+            if (messageTopicId != requestedTopicId) {
+              return; // Another tab was opened meanwhile.
+            }
             forumTopic = (TdApi.ForumTopic) result;
             applyForumTopicDraft(forumTopic.draftMessage);
             // Update header with loaded topic
@@ -3042,6 +3097,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
     TdApi.Chat headerChat = messageThread != null ? tdlib.chatSync(messageThread.getContextChatId()) : null;
     headerCell.setChat(tdlib, headerChat != null ? headerChat : chat, messageThread, forumTopic);
+    bindForumTabs();
 
     if (inPreviewMode) {
       switch (previewMode) {
@@ -3113,6 +3169,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
       checkCanSendMessagesToUser(true);
     }
     if (inputView != null) {
+      // The draft is already resolved for the thread or topic: never fall back to the chat's.
       inputView.setChat(chat, messageThread, draftMessage != null ? draftMessage.content : null, getCustomInputPlaceholder(), silentButton != null && silentButton.getIsSilent());
     }
     ignoreDraftLoad = false;
@@ -3772,6 +3829,14 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
     if (needTabs() && y < HeaderView.getSize(true))
       return false;
+
+    if (forumTabsView != null && forumTabsView.getVisibility() == View.VISIBLE && forumTabsView.hasTopics()) {
+      int tabsY = Views.getLocationInWindow(forumTabsView)[1] - baseY;
+      if (y >= tabsY && y < tabsY + forumTabsView.getMeasuredHeight()) {
+        // Drags scroll the topic tabs; only at their start can there be nothing to scroll back to.
+        return !forumTabsView.canScrollHorizontally(Lang.rtl() ? 1 : -1);
+      }
+    }
 
     if (Settings.instance().needChatQuickShare()) {
       if (Lang.rtl()) {
@@ -4586,6 +4651,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   @Override
   public void destroy () {
+    resetForumTabTransition();
     if (messageTextSelectionManager != null) {
       if (destroyInstance || !reuseEnabled) {
         messageTextSelectionManager.destroy();
@@ -4616,6 +4682,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
     if (manager != null) {
       manager.destroy(this);
+    }
+    if (forumTabsView != null) {
+      forumTabsView.unbind();
     }
     if (attachedFiles != null) {
       context.removeFromRoot(attachedFiles);
@@ -4859,7 +4928,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
     }
 
     // Add "View as topics" option for forum chats viewed as unified chat
-    if (tdlib.isForum(chat.id) && messageThread == null && forumTopic == null && !chat.viewAsTopics) {
+    if (tdlib.isForum(chat.id) && !tdlib.hasForumTabs(chat.id) && messageThread == null && forumTopic == null && !chat.viewAsTopics) {
       ids.append(R.id.btn_viewAsTopics);
       strings.append(R.string.ViewAsTopics);
     }
@@ -6445,9 +6514,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
       return;
     float bottomButtonFactor = bottomBarVisible.getFloatValue();
     float detachFactor = scrollToBottomVisible.getFloatValue();
-    int barHeight = Screen.dp(48f) + extraBottomInset;
-    int baseY = needSearchControlsTranslate() ? (int) ((float) barHeight * MathUtils.clamp(searchControlsFactor)) : 0;
-    float fromY = bottomButtonFactor == 1f ? baseY : baseY + (int) ((float) barHeight * (1f - bottomButtonFactor));
+    float fromY = getBottomBarY();
     float alpha = (1f - 1f * detachFactor * (1f - bottomButtonFactor)) * (1f - searchControlsFactor);
     int moveBy = Screen.dp(74f) - Screen.dp(16f);
     float toY = -getButtonsOffset() - Screen.dp(16f) - moveBy - moveBy * mentionButtonFactor + (bottomWrap.getVisibility() == View.VISIBLE ? 0 : extraBottomInsetWithoutIme); //  -getReplyOffset() - (Screen.dp(74f) - Screen.dp(48f)) / 2f;
@@ -6460,6 +6527,39 @@ public class MessagesController extends ViewController<MessagesController.Argume
     if (bottomBar.getVisibility() != desiredVisibility) {
       bottomBar.setVisibility(desiredVisibility);
     }
+    final int bottomCover = getBottomCover();
+    if (this.bottomCover != bottomCover) {
+      this.bottomCover = bottomCover;
+      manager.invalidateStickyElements();
+    }
+  }
+
+  private float getBottomBarY () {
+    final float bottomButtonFactor = bottomBarVisible.getFloatValue();
+    final int barHeight = Screen.dp(48f) + extraBottomInset;
+    final int baseY = needSearchControlsTranslate() ?
+      (int) ((float) barHeight * MathUtils.clamp(searchControlsFactor)) : 0;
+    return bottomButtonFactor == 1f ? baseY :
+      baseY + (int) ((float) barHeight * (1f - bottomButtonFactor));
+  }
+
+  private int bottomCover;
+
+  public int getBottomCover () {
+    // The list ends above the bottom inset
+    if (bottomBar == null || bottomWrap == null || bottomWrap.getVisibility() == View.VISIBLE) {
+      return 0;
+    }
+    final int height = Screen.dp(48f);
+    final float detachFactor = scrollToBottomVisible.getFloatValue();
+    final float barCover = (height - getBottomBarY()) * (1f - detachFactor);
+    float searchCover = 0f;
+    if (searchControlsFactor > 0f) {
+      searchCover = needSearchControlsTranslate() ?
+        height - (Screen.dp(49f) + extraBottomInset) * (1f - searchControlsFactor) :
+        height * searchControlsFactor;
+    }
+    return Math.round(Math.max(0f, Math.min(height, Math.max(barCover, searchCover))));
   }
 
   private static final int ANIMATOR_BOTTOM_BUTTON = 12;
@@ -7053,6 +7153,372 @@ public class MessagesController extends ViewController<MessagesController.Argume
   private JoinRequestsView requestsView;
   private CollapseListView.Item requestsItem;
 
+  // Forum topic tabs
+
+  private ForumTopicTabsView forumTabsView;
+  private CollapseListView.Item forumTabsItem;
+  private boolean knownIsForum, knownHasForumTabs;
+
+  /** Whether the chat shows its topics as tabs above the messages, as its owner chose. */
+  private boolean needForumTabs () {
+    return chat != null && forumTabsView != null && !inPreviewMode && !isInForceTouchMode() &&
+      !areScheduled && messageThread == null && previewSearchSender == null &&
+      previewSearchFilter == null && tdlib.hasTopicTabs(chat);
+  }
+
+  private int getForumTabTopicId () {
+    return messageTopicId instanceof TdApi.MessageTopicForum ?
+      ((TdApi.MessageTopicForum) messageTopicId).forumTopicId : ForumTopicTabsView.ALL_TOPICS;
+  }
+
+  public boolean isShowingForumTabs (long chatId) {
+    return getChatId() == chatId && needForumTabs();
+  }
+
+  /** Whether the next message sent from the shown tab starts a new thread with the bot. */
+  public boolean startsNewThread (long chatId) {
+    return getChatId() == chatId && isNewBotThreadTab();
+  }
+
+  /** Whether the "All" tab is open: messages of every topic are mixed, so each run is labelled. */
+  public boolean needTopicSeparators (long chatId) {
+    return messageTopicId == null && isShowingForumTabs(chatId);
+  }
+
+  private void createForumTabs () {
+    forumTabsView = new ForumTopicTabsView(context, this);
+    forumTabsView.setCallback(new ForumTopicTabsView.Callback() {
+      @Override
+      public void onForumTabSelected (ForumTopicTabsView view, int forumTopicId, @Nullable TdApi.ForumTopic topic) {
+        openForumTab(forumTopicId, topic, null, MessagesManager.HIGHLIGHT_MODE_NONE, null);
+      }
+
+      @Override
+      public void onForumTabLongPress (ForumTopicTabsView view, TdApi.ForumTopic topic) {
+        ForumTopicActions.showTopicOptions(MessagesController.this, chat, topic, deletedTopicId -> {
+          if (deletedTopicId == getForumTabTopicId()) {
+            openForumTab(ForumTopicTabsView.ALL_TOPICS, null, null, MessagesManager.HIGHLIGHT_MODE_NONE, null);
+          }
+        });
+      }
+
+      @Override
+      public void onForumTabCreateTopic (ForumTopicTabsView view) {
+        final long chatId = getChatId();
+        ForumTopicActions.showCreateTopicDialog(MessagesController.this, chatId, info -> {
+          if (isShowingForumTabs(chatId)) {
+            openForumTab(info.forumTopicId, null, null, MessagesManager.HIGHLIGHT_MODE_NONE, null);
+          }
+        });
+      }
+
+      @Override
+      public void onForumTabsAvailabilityChanged (ForumTopicTabsView view, boolean hasTopics) {
+        topBar.setItemVisible(forumTabsItem, hasTopics && needForumTabs(), isFocused());
+      }
+    });
+    forumTabsItem = new CollapseListView.ViewItem(forumTabsView, ForumTopicTabsView.getBarHeight());
+  }
+
+  private void bindForumTabs () {
+    if (forumTabsView == null) {
+      return;
+    }
+    knownIsForum = chat != null && tdlib.isForum(chat.id);
+    knownHasForumTabs = chat != null && tdlib.hasForumTabs(chat.id);
+    if (needForumTabs()) {
+      forumTabsView.bind(tdlib, chat, getForumTabTopicId());
+      boolean visible = forumTabsView.hasTopics();
+      topBar.forceItemVisibility(forumTabsItem, visible, visible ? 1f : 0f);
+    } else {
+      forumTabsView.unbind();
+      topBar.forceItemVisibility(forumTabsItem, false, 0f);
+    }
+  }
+
+  /**
+   * Shows another topic of a forum with tabs in place, as the same screen.
+   *
+   * @param forumTopicId Topic to show, or {@link ForumTopicTabsView#ALL_TOPICS}.
+   * @param topic Known state of the topic, if any; it's loaded otherwise.
+   */
+  public void openForumTab (int forumTopicId, @Nullable TdApi.ForumTopic topic,
+                            @Nullable MessageId highlightMessageId, int highlightMode,
+                            @Nullable TdlibUi.UrlOpenParameters urlOpenParameters) {
+    openForumTab(forumTopicId, topic, highlightMessageId, highlightMode, urlOpenParameters, false);
+  }
+
+  /**
+   * @param inputSent The input was just sent elsewhere: discard it instead of keeping it as a draft.
+   */
+  private void openForumTab (int forumTopicId, @Nullable TdApi.ForumTopic topic,
+                             @Nullable MessageId highlightMessageId, int highlightMode,
+                             @Nullable TdlibUi.UrlOpenParameters urlOpenParameters, boolean inputSent) {
+    if (!needForumTabs() || isDestroyed()) {
+      return;
+    }
+    if (forumTopicId == getForumTabTopicId()) {
+      if (forumTabSwitchPending) {
+        // Back to the shown tab before its messages left: bring them back.
+        forumTabsView.setSelectedTopicId(forumTopicId, true);
+        revealForumTab();
+      }
+      if (highlightMessageId != null) {
+        highlightMessage(highlightMessageId, urlOpenParameters);
+      }
+      return;
+    }
+    final int direction = forumTabsView.getTabDirection(getForumTabTopicId(), forumTopicId);
+    forumTabsView.setSelectedTopicId(forumTopicId, true);
+    if (inputSent) {
+      // The sent message must land in the topic that is shown next: switch right away.
+      switchForumTab(forumTopicId, topic, highlightMessageId, highlightMode, urlOpenParameters, true, direction);
+      return;
+    }
+    // Let the shown messages leave first; a newer choice replaces the pending one.
+    final long chatId = chat.id;
+    forumTabSwitchPending = true;
+    cancelForumTabReveal();
+    messagesView.animate().cancel();
+    messagesView.animate()
+      .alpha(0f)
+      .translationX(-forumTabShift(direction))
+      .setDuration(Math.round(FORUM_TAB_HIDE_DURATION * messagesView.getAlpha()))
+      .setInterpolator(AnimatorUtils.ACCELERATE_INTERPOLATOR)
+      .withEndAction(() -> {
+        forumTabSwitchPending = false;
+        if (isDestroyed() || chat == null || chat.id != chatId || !needForumTabs()) {
+          resetForumTabTransition();
+          return;
+        }
+        switchForumTab(forumTopicId, topic, highlightMessageId, highlightMode, urlOpenParameters, false, direction);
+      })
+      .start();
+  }
+
+  private static final long FORUM_TAB_HIDE_DURATION = 70L;
+  private static final long FORUM_TAB_REVEAL_DURATION = 150L;
+  private static final long FORUM_TAB_REVEAL_TIMEOUT = 250L;
+
+  private boolean forumTabSwitchPending, forumTabSwitching, awaitingForumTabReveal;
+  private final Runnable forumTabRevealTimeout = this::revealForumTab;
+
+  private float forumTabShift (int direction) {
+    return Screen.dp(24f) * direction * (Lang.rtl() ? -1 : 1);
+  }
+
+  private void switchForumTab (int forumTopicId, @Nullable TdApi.ForumTopic topic,
+                               @Nullable MessageId highlightMessageId, int highlightMode,
+                               @Nullable TdlibUi.UrlOpenParameters urlOpenParameters, boolean inputSent, int direction) {
+    if (inputSent) {
+      TdApi.DraftMessage draft = getDraftMessage();
+      if (draft != null) {
+        tdlib.send(new TdApi.SetChatDraftMessage(chat.id, getMessageTopicId(), null), tdlib.typedOkHandler());
+      }
+    } else {
+      saveDraft();
+    }
+    resetForForumTabSwitch();
+
+    Arguments args;
+    if (highlightMessageId != null) {
+      TdApi.MessageTopic topicId = forumTopicId != ForumTopicTabsView.ALL_TOPICS ?
+        new TdApi.MessageTopicForum(forumTopicId) : null;
+      args = new Arguments(openedFromChatList, chat, null, topicId, highlightMessageId, highlightMode, null)
+        .setForumTopic(topic != null ? topic : topicId != null ? tdlib.forumTopic(chat.id, forumTopicId) : null)
+        .highlightQuote(urlOpenParameters != null ? urlOpenParameters.highlightQuote : null)
+        .highlightPollOption(urlOpenParameters != null ? urlOpenParameters.pollOptionId : null);
+    } else {
+      args = Arguments.forForumTab(tdlib, openedFromChatList, chat, forumTopicId, topic);
+    }
+    tdlib.settings().setForumLastTab(chat.id, forumTopicId);
+    // The new messages come in from the side of their tab once the first of them are shown.
+    cancelForumTabReveal();
+    messagesView.animate().cancel();
+    messagesView.setAlpha(0f);
+    messagesView.setTranslationX(forumTabShift(direction));
+    awaitingForumTabReveal = true;
+    forumTabSwitching = true;
+    try {
+      setArguments(args);
+    } finally {
+      forumTabSwitching = false;
+    }
+    if (awaitingForumTabReveal) {
+      UI.post(forumTabRevealTimeout, FORUM_TAB_REVEAL_TIMEOUT);
+    }
+
+    if (inputSent && isSendingText && inputView != null) {
+      // The input is still locked until the message is sent: lock the empty input of this tab.
+      inputView.setInputBlocked(true);
+    }
+    // The screen stays focused, so restore what focusing it would have set up.
+    messagesView.setMessageAnimatorEnabled(true);
+    manager.setParentFocused(isFocused());
+  }
+
+  /** Called by {@link MessagesManager} once the first messages of the shown history are in the list. */
+  public void onInitialMessagesDisplayed () {
+    if (awaitingForumTabReveal) {
+      revealForumTab();
+    }
+  }
+
+  private void cancelForumTabReveal () {
+    awaitingForumTabReveal = false;
+    UI.cancel(forumTabRevealTimeout);
+  }
+
+  private void revealForumTab () {
+    cancelForumTabReveal();
+    forumTabSwitchPending = false;
+    if (messagesView == null) {
+      return;
+    }
+    messagesView.animate().cancel();
+    messagesView.animate()
+      .alpha(1f)
+      .translationX(0f)
+      .setDuration(FORUM_TAB_REVEAL_DURATION)
+      .setInterpolator(AnimatorUtils.DECELERATE_INTERPOLATOR)
+      .start();
+  }
+
+  /** Shows the messages in place, cancelling any tab transition. */
+  private void resetForumTabTransition () {
+    cancelForumTabReveal();
+    forumTabSwitchPending = false;
+    if (messagesView != null) {
+      messagesView.animate().cancel();
+      messagesView.setAlpha(1f);
+      messagesView.setTranslationX(0f);
+    }
+  }
+
+  /** The part of {@link #destroy()} that belongs to the shown topic rather than to the screen. */
+  private void resetForForumTabSwitch () {
+    if (inSearchMode()) {
+      closeSearchMode(null);
+    }
+    if (messageTextSelectionManager != null) {
+      messageTextSelectionManager.cancel();
+    }
+    resetSelectableControl();
+    discardAttachedFiles(false);
+    setScrollToBottomVisible(false, false);
+    hideActionButton();
+    setBroadcastAction(TdApi.ChatActionCancel.CONSTRUCTOR);
+    cancelJumpToDate();
+    cancelAdminsRequest();
+    manager.destroy(this);
+    pinnedMessagesBar.performDestroy();
+    if (requestsView != null) {
+      requestsView.performDestroy();
+    }
+    if (pollVotesButton != null) {
+      pollVotesButton.performDestroy();
+    }
+    if (reactionsButton != null) {
+      reactionsButton.performDestroy();
+    }
+  }
+
+  // New threads in chats with bots
+
+  private @Nullable TdApi.MessageTopic sendTopicOverride;
+  private boolean isCreatingBotThread;
+  private final List<Runnable> pendingBotThreadSends = new ArrayList<>();
+
+  /** The first tab of a chat with a bot that lets users start threads: messages sent there start one. */
+  private boolean isNewBotThreadTab () {
+    return needForumTabs() && messageTopicId == null && tdlib.startsTopicsWithMessages(chat);
+  }
+
+  /**
+   * Runs a send request in the topic it belongs to. In the new thread tab of a chat with a bot,
+   * the thread is created first, named after the message as other apps do, and then shown.
+   * Replies always stay in the topic of their message.
+   */
+  public void runInSendTopic (Runnable send) {
+    if (!isNewBotThreadTab() || isEditingMessage() || getCurrentReplyId() != null) {
+      send.run();
+      return;
+    }
+    pendingBotThreadSends.add(send);
+    if (isCreatingBotThread) {
+      return;
+    }
+    isCreatingBotThread = true;
+    setIsSendingText(true); // Prevents sending the same input twice while the thread is created.
+    final long chatId = chat.id;
+    String name = inputView != null ? inputView.getInput().trim() : "";
+    if (name.isEmpty()) {
+      name = Lang.getString(hasAttachedFiles() ? R.string.BotNewChatMedia : R.string.BotNewChat);
+    } else if (name.length() > 32) {
+      name = name.substring(0, 32).trim() + "\u2026";
+    }
+    // The name is implicit: the bot may rename the thread once it knows what it's about.
+    tdlib.send(new TdApi.CreateForumTopic(chatId, name, true, new TdApi.ForumTopicIcon(ForumTopicActions.randomTopicColor(), 0)), (info, error) -> tdlib.ui().post(() -> {
+      isCreatingBotThread = false;
+      List<Runnable> sends = new ArrayList<>(pendingBotThreadSends);
+      pendingBotThreadSends.clear();
+      setIsSendingText(false);
+      if (isDestroyed() || getChatId() != chatId) {
+        return; // The chat was left: its input no longer holds these messages.
+      }
+      if (error != null) {
+        // Send without a thread rather than lose the message, as other apps do.
+        UI.showError(error);
+        for (Runnable pending : sends) {
+          pending.run();
+        }
+        return;
+      }
+      boolean wasSendingInput = isSendingText;
+      sendTopicOverride = new TdApi.MessageTopicForum(info.forumTopicId);
+      try {
+        for (Runnable pending : sends) {
+          pending.run();
+        }
+      } finally {
+        sendTopicOverride = null;
+      }
+      // The input was sent into the thread: it's no longer a draft of the first tab.
+      boolean sentInput = isSendingText && !wasSendingInput;
+      openForumTab(info.forumTopicId, null, null, MessagesManager.HIGHLIGHT_MODE_NONE, null, sentInput);
+    }));
+  }
+
+  private void checkForumLayoutChanged () {
+    if (chat == null || inPreviewMode || isInForceTouchMode() || areScheduled) {
+      return;
+    }
+    boolean isForum = tdlib.isForum(chat.id);
+    boolean hasForumTabs = tdlib.hasForumTabs(chat.id);
+    if (isForum == knownIsForum && hasForumTabs == knownHasForumTabs) {
+      return;
+    }
+    boolean becameForum = isForum && !knownIsForum;
+    knownIsForum = isForum;
+    knownHasForumTabs = hasForumTabs;
+    if (hasForumTabs) {
+      // Tabs were enabled: they can be shown right here.
+      bindForumTabs();
+    } else if (forumTabsView != null && forumTabsView.getChatId() == chat.id) {
+      // Tabs were disabled: whatever is shown stays, as a regular topic or chat.
+      forumTabsView.unbind();
+      topBar.setItemVisible(forumTabsItem, false, isFocused());
+    }
+    if (becameForum && !hasForumTabs && chat.viewAsTopics && forumTopic == null &&
+        messageTopicId == null && messageThread == null && isFocused()) {
+      // Topics were enabled with the topic list: show it in place of the chat.
+      ForumTopicsController c = new ForumTopicsController(context, tdlib);
+      c.setArguments(new ForumTopicsController.Arguments(chat));
+      c.addOneShotFocusListener(() -> c.destroyStackItemAt(c.stackSize() - 2));
+      navigateTo(c);
+    }
+  }
+
   public @Nullable ReplyInfo getCurrentReplyId () {
     if (reply != null) {
       return reply.withTopic(getMessageThreadChatId(), getMessageTopicId());
@@ -7601,7 +8067,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
             Td.showCaptionAboveMedia(editContext.message.content) != editContext.takeOutputShowCaptionAboveMedia();
         }
         default: {
-          Td.assertMessageContent_37851fea();
+          Td.assertMessageContent_e4738066();
           break;
         }
       }
@@ -8070,7 +8536,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
         break;
       }
       default: {
-        Td.assertMessageContent_37851fea();
+        Td.assertMessageContent_e4738066();
         throw Td.unsupported(editContext.message.content);
       }
     }
@@ -9218,8 +9684,16 @@ public class MessagesController extends ViewController<MessagesController.Argume
           // TODO
           break;
         }
+        case TdApi.ChatActionBarBotInvite.CONSTRUCTOR: {
+          TdApi.ChatActionBarBotInvite botInvite = (TdApi.ChatActionBarBotInvite) actionBar;
+          items.add(newReportItem(chatId, false));
+          if (botInvite.canUnarchive) {
+            items.add(newUnarchiveItem(chatId));
+          }
+          break;
+        }
         default: {
-          Td.assertChatActionBar_eedc82ed();
+          Td.assertChatActionBar_8cc14ec5();
           throw Td.unsupported(actionBar);
         }
       }
@@ -9631,7 +10105,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
     }
 
     if (isFocused() && visible && !getKeyboardState()) {
-      if (emojiShown) {
+      if (emojiShown && !isEmojiSearchTyping()) {
         closeEmojiKeyboard(true);
       }
       if (commandsShown) {
@@ -9678,6 +10152,12 @@ public class MessagesController extends ViewController<MessagesController.Argume
     }
 
     if (!fromTop) {
+      if (emojiShown && emojiLayout != null && emojiLayout.isInSearchMode()) {
+        if (commit) {
+          emojiLayout.closeSearch(true);
+        }
+        return true;
+      }
       if (emojiShown) {
         if (commit) {
           emojiState = false;
@@ -9907,6 +10387,39 @@ public class MessagesController extends ViewController<MessagesController.Argume
   @Override
   public void onSearchRequested (EmojiLayout layout, boolean areStickers) {
     setInputInlineBot(0, "@" + tdlib.getAnimationSearchBotUsername());
+  }
+
+  @Override
+  public boolean allowEmojiSearch (EmojiLayout layout) {
+    return inputView != null;
+  }
+
+  @Override
+  public boolean isEmojiSearchIncognito () {
+    return Settings.instance().needsIncognitoMode(chat);
+  }
+
+  /** Whether the keyboard types into the emoji panel's search field, which stays open above it. */
+  private boolean isEmojiSearchTyping () {
+    return emojiLayout != null && emojiLayout.isSearchInputFocused();
+  }
+
+  /** Gives the keyboard opened for the emoji search to the message input and closes the panel. */
+  private boolean handOverEmojiSearchKeyboard () {
+    if (!isEmojiSearchTyping() || !getKeyboardState()) {
+      return false;
+    }
+    emojiLayout.closeSearch(false, false);
+    closeEmojiKeyboard(true);
+    return true;
+  }
+
+  @Override
+  public void onEmojiSearchStateChanged (EmojiLayout layout, boolean isSearching) {
+    if (!isSearching && emojiShown && inputView != null && !inputView.hasFocus()) {
+      // Emoji picked from the results go to the message, keep its cursor there.
+      inputView.requestFocus();
+    }
   }
 
   public void onInputTextChange (CharSequence charSequence, boolean byUserAction) {
@@ -11246,6 +11759,53 @@ public class MessagesController extends ViewController<MessagesController.Argume
     }
   }*/
 
+  private void openSingleMediaPreview (ImageGalleryFile galleryFile, boolean deleteFileOnExit) {
+    MediaStack stack = new MediaStack(context, tdlib);
+    stack.set(new MediaItem(context, tdlib, galleryFile));
+    MediaViewController controller = new MediaViewController(context, tdlib);
+    controller.setArguments(
+      MediaViewController.Args.fromGallery(this, null, null,
+        new MediaSpoilerSendDelegate() {
+          @Override
+          public boolean sendSelectedItems (View view, ArrayList<ImageFile> images, TdApi.MessageSendOptions options, boolean disableMarkdown, boolean asFiles, boolean showCaptionAboveMedia, boolean hasSpoiler) {
+            if (showSendAsFileRestriction(view, galleryFile, asFiles)) {
+              return false;
+            }
+            sendPhotosAndVideosCompressed(new ImageGalleryFile[] {galleryFile}, false, options, disableMarkdown, asFiles, showCaptionAboveMedia, hasSpoiler);
+            return true;
+          }
+        },
+        stack, areScheduledOnly()
+      ).setReceiverChatId(getChatId())
+       .setFlag(MediaViewController.Args.FLAG_DELETE_FILE_ON_EXIT, deleteFileOnExit));
+    controller.open();
+  }
+
+  /**
+   * Opens a photo pasted from the keyboard clipboard in the media editor,
+   * so it can be captioned, edited or discarded instead of being sent at once.
+   */
+  public void openPastedPhoto (File file) {
+    if (isDestroyed() || showSlowModeRestriction(mediaButton, null) || showRestriction(mediaButton, RightId.SEND_PHOTOS)) {
+      file.delete();
+      return;
+    }
+    U.toGalleryFile(file, false, galleryFile -> {
+      if (isDestroyed()) {
+        if (galleryFile != null) {
+          ImageStrictCache.instance().forget(galleryFile);
+        }
+        file.delete();
+        return;
+      }
+      if (galleryFile == null) {
+        file.delete();
+        return;
+      }
+      openSingleMediaPreview(galleryFile, true);
+    });
+  }
+
   @Override
   public void onActivityResult (int requestCode, int resultCode, Intent data) {
     if (resultCode != Activity.RESULT_OK) {
@@ -11276,26 +11836,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
               UI.showToast(requestCode == Intents.ACTIVITY_RESULT_VIDEO_CAPTURE ? R.string.TakeVideoError : R.string.TakePhotoError, Toast.LENGTH_SHORT);
               return;
             }
-            MediaStack stack = new MediaStack(context, tdlib);
-            stack.set(new MediaItem(context, tdlib, galleryFile));
-            MediaViewController controller = new MediaViewController(context, tdlib);
-            AtomicBoolean hideMedia = new AtomicBoolean(false);
-            controller.setArguments(
-              MediaViewController.Args.fromGallery(this, null, null,
-                new MediaSpoilerSendDelegate() {
-                  @Override
-                  public boolean sendSelectedItems (View view, ArrayList<ImageFile> images, TdApi.MessageSendOptions options, boolean disableMarkdown, boolean asFiles, boolean showCaptionAboveMedia, boolean hasSpoiler) {
-                    if (showSendAsFileRestriction(view, galleryFile, asFiles)) {
-                      return false;
-                    }
-                    sendPhotosAndVideosCompressed(new ImageGalleryFile[] {galleryFile}, false, options, disableMarkdown, asFiles, showCaptionAboveMedia, hasSpoiler);
-                    return true;
-                  }
-                },
-                stack, areScheduledOnly()
-              ).setReceiverChatId(getChatId())
-               .setFlag(MediaViewController.Args.FLAG_DELETE_FILE_ON_EXIT, isSecretChat() || !Settings.instance().getNewSetting(Settings.SETTING_FLAG_CAMERA_KEEP_DISCARDED_MEDIA)));
-            controller.open();
+            openSingleMediaPreview(galleryFile, isSecretChat() || !Settings.instance().getNewSetting(Settings.SETTING_FLAG_CAMERA_KEEP_DISCARDED_MEDIA));
           });
         }
 
@@ -12173,7 +12714,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   @Override
   public void onChatDraftMessageChanged (final long chatId, final @Nullable TdApi.DraftMessage draftMessage) {
     runOnUiThreadOptional(() -> {
-      if (getChatId() == chatId && inputView != null && !inputView.textChangedSinceChatOpened() && !isSecretChat() && messageThread == null) {
+      if (getChatId() == chatId && inputView != null && !inputView.textChangedSinceChatOpened() && !isSecretChat() && messageThread == null && messageTopicId == null) {
         // Applying server chat draft changes only if text wasn't changed while chat was open
         updateDraftMessage(chatId, draftMessage);
       }
@@ -12314,17 +12855,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
     tdlib.ui().post(() -> {
       if (ChatId.toSupergroupId(getChatId()) == supergroup.id) {
         updateBottomBar(true);
-        // Check if forum mode was enabled externally (by another admin)
-        // Only redirect if we're viewing unified chat (not a specific topic)
-        if (supergroup.isForum && forumTopic == null && messageThread == null && chat != null) {
-          // Forum mode was enabled - navigate to topics view
-          navigateBack();
-          tdlib.ui().post(() -> {
-            if (!isDestroyed()) {
-              tdlib.ui().openChat(this, chat.id, new TdlibUi.ChatOpenParameters().keepStack());
-            }
-          });
-        }
+        // React only to changes of the forum layout, not to every supergroup update.
+        checkForumLayoutChanged();
       }
     });
   }

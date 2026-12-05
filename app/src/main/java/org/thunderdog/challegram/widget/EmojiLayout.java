@@ -26,6 +26,9 @@ import androidx.annotation.IdRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.collection.SparseArrayCompat;
+import androidx.core.view.NestedScrollingParent3;
+import androidx.core.view.NestedScrollingParentHelper;
+import androidx.core.view.ViewCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.viewpager.widget.PagerAdapter;
 
@@ -44,6 +47,7 @@ import org.thunderdog.challegram.telegram.EmojiMediaType;
 import org.thunderdog.challegram.theme.ColorId;
 import org.thunderdog.challegram.theme.Theme;
 import org.thunderdog.challegram.theme.ThemeId;
+import org.thunderdog.challegram.tool.Keyboard;
 import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.tool.Views;
@@ -52,6 +56,8 @@ import org.thunderdog.challegram.ui.EmojiMediaListController;
 import org.thunderdog.challegram.ui.EmojiStatusListController;
 import org.thunderdog.challegram.unsorted.Settings;
 import org.thunderdog.challegram.widget.emoji.EmojiLayoutRecyclerController;
+import org.thunderdog.challegram.widget.emoji.EmojiLayoutSearch;
+import org.thunderdog.challegram.widget.emoji.EmojiSearchBarView;
 import org.thunderdog.challegram.widget.emoji.header.EmojiHeaderView;
 import org.thunderdog.challegram.widget.emoji.header.MediaHeaderView;
 import org.thunderdog.challegram.widget.emoji.section.EmojiSection;
@@ -65,7 +71,7 @@ import me.vkryl.android.AnimatorUtils;
 import me.vkryl.android.animator.FactorAnimator;
 import me.vkryl.android.widget.FrameLayoutFix;
 
-public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChangeListener, FactorAnimator.Target, View.OnClickListener, Lang.Listener, EmojiLayoutRecyclerController.Callback {
+public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChangeListener, FactorAnimator.Target, View.OnClickListener, Lang.Listener, EmojiLayoutRecyclerController.Callback, NestedScrollingParent3 {
   public interface Listener {
     default void onEnterEmoji (String emoji) {}
     default void onEnterCustomEmoji (TGStickerObj sticker) {}
@@ -90,6 +96,14 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
 
     default void onSectionSwitched (EmojiLayout layout, @EmojiMediaType int section, @EmojiMediaType int prevSection) { }
     default void onSectionInteracted (EmojiLayout layout, @EmojiMediaType int section, boolean interactionFinished) { }
+
+    /**
+     * Hosts that keep the panel open above the keyboard while its search field has focus
+     * (see {@link KeyboardFrameLayout}) can allow pulling the lists down to reveal search.
+     */
+    default boolean allowEmojiSearch (EmojiLayout layout) { return false; }
+    default boolean isEmojiSearchIncognito () { return false; }
+    default void onEmojiSearchStateChanged (EmojiLayout layout, boolean isSearching) { }
   }
 
   private ViewController<?> parentController;
@@ -399,7 +413,22 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
     circleButton.setLayoutParams(params);
     updateCircleStyles();
 
+    searchAllowed = !animatedEmojiOnly && !useDarkMode && listener.allowEmojiSearch(this);
+
     addView(pager);
+    if (searchAllowed) {
+      searchBarView = new EmojiSearchBarView(getContext());
+      searchBarView.setVisibility(View.INVISIBLE);
+      searchBarView.setOnClickListener(v -> openSearch());
+      if (themeProvider != null) {
+        themeProvider.addThemeInvalidateListener(searchBarView);
+      }
+      FrameLayoutFix.LayoutParams barParams = FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, EmojiSearchBarView.getBarHeight());
+      barParams.topMargin = headerSize;
+      searchBarView.setLayoutParams(barParams);
+      searchBarView.setTranslationY(-EmojiSearchBarView.getBarHeight());
+      addView(searchBarView);
+    }
     addView(headerView);
     addView(shadowView);
     addView(circleButton);
@@ -424,6 +453,13 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
       }
       if (circleButton != null) {
         Views.setBottomMargin(circleButton, Screen.dp(16f) - Screen.dp(4f) + extraBottomInsetWithoutKeyboard);
+      }
+      if (search != null) {
+        search.setBottomInset(extraBottomInset);
+      }
+      if (searchImeCompact && !inSearchMode && !isImeVisible()) {
+        // The keyboard of a closed search is gone: the panel has its full height back.
+        searchImeCompact = false;
       }
     }
   }
@@ -500,12 +536,19 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
   }
 
   public void optimizeForDisplayTextFormattingLayout (boolean needOptimize) {
+    if (needOptimize) {
+      closeSearch(false, true);
+      setSearchBarOffset(0f, false);
+    }
+    textFormattingMode = needOptimize;
     int visibility = needOptimize ? GONE : VISIBLE;
     if (headerView != null) headerView.setVisibility(needOptimize ? INVISIBLE : VISIBLE);
     if (shadowView != null) shadowView.setVisibility(visibility);
     if (pager != null) pager.setVisibility(visibility);
     if (circleButton != null) circleButton.setVisibility(visibility);
   }
+
+  private boolean textFormattingMode;
 
   public int getCurrentItem () {
     return pager.getCurrentItem();
@@ -671,6 +714,10 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
     }
 
     final int viewId = v.getId();
+    if (viewId == R.id.btn_stickerSet || viewId == R.id.btn_section) {
+      // Jumping to another section scrolls the list away from the revealed search bar.
+      setSearchBarOffset(0f, true);
+    }
     if (viewId == R.id.btn_stickerSet) {
       TGStickerSetInfo info = ((StickerSectionView) v).getStickerSet();
 
@@ -786,13 +833,18 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
       float y = ((float) -getHeaderSize()) * headerHideFactor;
       headerView.setTranslationY(y + offset);
       shadowView.setTranslationY(y + offset);
-      float alpha = 1f - AnimatorUtils.DECELERATE_INTERPOLATOR.getInterpolation(Math.max(0f, Math.min(1f, factor / .5f)));
-      if (emojiHeaderView != null) {
-        emojiHeaderView.setAlpha(alpha);
-      }
-      if (mediaSectionsView != null) {
-        mediaSectionsView.setAlpha(alpha);
-      }
+      updateSectionHeadersAlpha();
+    }
+  }
+
+  private void updateSectionHeadersAlpha () {
+    float alpha = 1f - AnimatorUtils.DECELERATE_INTERPOLATOR.getInterpolation(Math.max(0f, Math.min(1f, headerHideFactor / .5f)));
+    alpha *= 1f - searchModeFactor;
+    if (emojiHeaderView != null) {
+      emojiHeaderView.setAlpha(alpha);
+    }
+    if (mediaSectionsView != null) {
+      mediaSectionsView.setAlpha(alpha);
     }
   }
 
@@ -844,11 +896,23 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
         setCircleFactor(factor);
         break;
       }
+      case SEARCH_BAR_ANIMATOR: {
+        applySearchBarOffset(factor);
+        break;
+      }
+      case SEARCH_MODE_ANIMATOR: {
+        setSearchModeFactor(factor);
+        break;
+      }
     }
   }
 
   @Override
-  public void onFactorChangeFinished (int id, float finalFactor, FactorAnimator callee) { }
+  public void onFactorChangeFinished (int id, float finalFactor, FactorAnimator callee) {
+    if (id == SEARCH_MODE_ANIMATOR && finalFactor == 0f && !inSearchMode && search != null) {
+      search.close();
+    }
+  }
 
   private int lastY;
   private int lastHeaderVisibleY;
@@ -1139,6 +1203,9 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
 
   @Override
   public void onPageScrollStateChanged (int state) {
+    if (state != ViewPager.SCROLL_STATE_IDLE) {
+      setSearchBarOffset(0f, true);
+    }
     this.scrollState = state;
     if (state == ViewPager.SCROLL_STATE_IDLE) {
       setCurrentPageFactor(pager.getCurrentItem());
@@ -1174,6 +1241,11 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
     super.onVisibilityChanged(changedView, visibility);
     if (visibility == VISIBLE && pager != null) {
       setCurrentPageFactor(pager.getCurrentItem());
+    }
+    if (visibility != VISIBLE && pager != null) {
+      // The panel was closed: forget the search, the next opening starts at the lists.
+      closeSearch(false, true);
+      setSearchBarOffset(0f, false);
     }
   }
 
@@ -1254,6 +1326,8 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
   // Legacy
 
   public void reset () {
+    closeSearch(false, false);
+    setSearchBarOffset(0f, false);
     ViewController<?> c = adapter.getCachedItem(1);
     if (c != null) {
       ((EmojiMediaListController) c).applyScheduledChanges();
@@ -1266,6 +1340,9 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
 
   public void destroy () {
     adapter.destroyCachedItems();
+    if (search != null) {
+      search.performDestroy();
+    }
   }
 
   public void invalidateAll () {
@@ -1283,6 +1360,9 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
       if (pager != null) {
         pager.checkRtl();
       }
+    }
+    if (searchBarView != null) {
+      searchBarView.updateHint();
     }
   }
 
@@ -1387,6 +1467,9 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
 
   @Override
   public void resetScrollState (boolean silent) {
+    if (searchBarOffset > 0f && !isRevealDragging) {
+      setSearchBarOffset(0f, !silent);
+    }
     switch (pager.getCurrentItem()) {
       case 0: {
         ViewController<?> c = adapter.getCachedItem(0);
@@ -1403,6 +1486,478 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
         break;
       }
     }
+  }
+
+
+  /* Search */
+
+  private static final int SEARCH_BAR_ANIMATOR = 2;
+  private static final int SEARCH_MODE_ANIMATOR = 3;
+
+  private boolean searchAllowed;
+  private @Nullable EmojiSearchBarView searchBarView;
+  private @Nullable EmojiLayoutSearch search;
+  private float searchBarOffset;
+  private @Nullable FactorAnimator searchBarAnimator;
+  private boolean inSearchMode;
+  /** Set from opening the search until its keyboard is gone, so the panel's height follows the keyboard both ways. */
+  private boolean searchImeCompact;
+  private float searchModeFactor;
+  private @Nullable FactorAnimator searchModeAnimator;
+
+  public boolean isInSearchMode () {
+    return inSearchMode;
+  }
+
+  /** Whether the search field is focused, so the keyboard below types into it. */
+  public boolean isSearchInputFocused () {
+    return inSearchMode && search != null && search.hasInputFocus();
+  }
+
+  /**
+   * Height of the panel above the keyboard while the search field is being typed into:
+   * the search header and a couple of result rows, so the chat stays visible.
+   */
+  public int getSearchInputPanelHeight (int keyboardHeight) {
+    int rowHeight = search != null ? search.getRowHeight(getMeasuredWidth()) : Screen.dp(45f);
+    int rows = search != null && search.getMode() == EmojiLayoutSearch.Mode.STICKERS ? 2 : 3;
+    int preferredHeight = getHeaderSize() + getHeaderPadding() + rowHeight * rows - rowHeight / 4;
+    int limit = Math.max(getHeaderSize() + Screen.dp(56f), Screen.currentHeight() / 4);
+    return Math.max(getHeaderSize(), Math.min(keyboardHeight, Math.min(preferredHeight, limit)));
+  }
+
+  /**
+   * Height of the panel's own content while the keyboard slides in or out.
+   * The keyboard follows the system animation, so the panel shrinks to its
+   * compact height in step with it instead of jumping when the field focuses.
+   *
+   * @param imeInset how far the keyboard has risen above the navigation bar
+   */
+  public int getSearchPanelHeight (int keyboardHeight, int imeInset) {
+    if (!searchImeCompact || keyboardHeight <= 0) {
+      return keyboardHeight;
+    }
+    final float factor = Math.max(0f, Math.min(1f, (float) imeInset / (float) keyboardHeight));
+    final int compactHeight = getSearchInputPanelHeight(keyboardHeight);
+    return keyboardHeight + Math.round((compactHeight - keyboardHeight) * factor);
+  }
+
+  private @EmojiLayoutSearch.Mode int getSearchModeForCurrentPage () {
+    if (!searchAllowed || pager == null) {
+      return EmojiLayoutSearch.Mode.NONE;
+    }
+    switch (pager.getCurrentItem()) {
+      case 0: {
+        return adapter.getCachedItem(0) instanceof EmojiListController ? EmojiLayoutSearch.Mode.EMOJI : EmojiLayoutSearch.Mode.NONE;
+      }
+      case 1: {
+        ViewController<?> c = adapter.getCachedItem(1);
+        if (c instanceof EmojiMediaListController && ((EmojiMediaListController) c).getMediaSection() == EmojiMediaType.STICKER) {
+          return EmojiLayoutSearch.Mode.STICKERS;
+        }
+        break;
+      }
+    }
+    return EmojiLayoutSearch.Mode.NONE;
+  }
+
+  private void ensureSearch () {
+    if (search != null) {
+      return;
+    }
+    search = new EmojiLayoutSearch(getContext(), parentController, themeProvider, new EmojiLayoutSearch.Delegate() {
+      @Override
+      public void onSearchCloseRequested () {
+        closeSearch(true, true);
+      }
+
+      @Override
+      public void onSearchInputFocusChanged (boolean hasFocus) {
+        // The panel height follows the keyboard itself, not the focus.
+      }
+
+      @Override
+      public void onSearchSubmitted () {
+        hideSearchKeyboard();
+      }
+
+      @Override
+      public void onSearchEmojiSelected (String emoji) {
+        onEnterEmoji(emoji);
+      }
+
+      @Override
+      public void onSearchCustomEmojiSelected (TGStickerObj sticker) {
+        onEnterCustomEmoji(sticker);
+      }
+
+      @Override
+      public boolean onSearchStickerClick (StickerSmallView view, View clickView, @Nullable TGStickerSetInfo stickerSet, TGStickerObj sticker, boolean isMenuClick, TdApi.MessageSendOptions sendOptions) {
+        return onStickerClick(0, view, clickView, stickerSet, sticker, isMenuClick, sendOptions);
+      }
+
+      @Override
+      public void onSearchInteracted (int mediaType, boolean interactionFinished) {
+        onSectionInteracted(mediaType, interactionFinished);
+      }
+
+      @Override
+      public long getSearchOutputChatId () {
+        return findOutputChatId();
+      }
+
+      @Override
+      public boolean allowCustomEmojiSearch () {
+        return !classicEmojiOnly && parentController != null && (allowPremiumFeatures || parentController.tdlib().hasPremium());
+      }
+
+      @Nullable
+      @Override
+      public EmojiToneHelper.Delegate getSearchToneDelegate () {
+        return getToneDelegate();
+      }
+    });
+    search.setBottomInset(extraBottomInset);
+    View searchHeaderView = search.getHeaderView();
+    searchHeaderView.setVisibility(View.GONE);
+    headerView.addView(searchHeaderView);
+    View searchContentView = search.getContentView();
+    searchContentView.setVisibility(View.GONE);
+    addView(searchContentView, indexOfChild(pager) + 1);
+  }
+
+  public boolean openSearch () {
+    if (inSearchMode || textFormattingMode) {
+      return false;
+    }
+    final @EmojiLayoutSearch.Mode int mode = getSearchModeForCurrentPage();
+    if (mode == EmojiLayoutSearch.Mode.NONE) {
+      return false;
+    }
+    ensureSearch();
+    inSearchMode = true;
+    searchImeCompact = true;
+    search.open(mode, listener != null && listener.isEmojiSearchIncognito());
+    setHeaderHideFactor(0f, true);
+    // The field must be visible to take focus before the fade-in starts.
+    search.getHeaderView().setAlpha(searchModeFactor);
+    search.getHeaderView().setVisibility(View.VISIBLE);
+    search.getContentView().setAlpha(searchModeFactor);
+    search.getContentView().setVisibility(View.VISIBLE);
+    animateSearchMode(true);
+    if (listener != null) {
+      listener.onEmojiSearchStateChanged(this, true);
+    }
+    search.getInput().requestFocus();
+    post(() -> {
+      if (inSearchMode && search != null && search.hasInputFocus()) {
+        showSearchKeyboard();
+      }
+    });
+    return true;
+  }
+
+  public void closeSearch (boolean animated) {
+    closeSearch(animated, true);
+  }
+
+  /**
+   * @param hideKeyboard false when the keyboard stays for another field, such as the message input.
+   */
+  public void closeSearch (boolean animated, boolean hideKeyboard) {
+    if (!inSearchMode || search == null) {
+      return;
+    }
+    inSearchMode = false;
+    final boolean hadFocus = search.hasInputFocus();
+    final boolean keyboardHides = hadFocus && hideKeyboard && isImeVisible();
+    if (hadFocus && hideKeyboard) {
+      hideSearchKeyboard();
+    }
+    animated = animated && getVisibility() == View.VISIBLE && isShown();
+    if (!keyboardHides || !animated) {
+      searchImeCompact = false;
+    }
+    animateSearchMode(animated);
+    if (listener != null) {
+      listener.onEmojiSearchStateChanged(this, false);
+    }
+    if (search.hasInputFocus()) {
+      search.getInput().clearFocus();
+    }
+    requestLayout();
+  }
+
+  private void animateSearchMode (boolean animated) {
+    final float toFactor = inSearchMode ? 1f : 0f;
+    if (animated) {
+      if (searchModeAnimator == null) {
+        searchModeAnimator = new FactorAnimator(SEARCH_MODE_ANIMATOR, this, AnimatorUtils.DECELERATE_INTERPOLATOR, 200L, searchModeFactor);
+      }
+      searchModeAnimator.animateTo(toFactor);
+    } else {
+      if (searchModeAnimator != null) {
+        searchModeAnimator.forceFactor(toFactor);
+      }
+      setSearchModeFactor(toFactor);
+      if (toFactor == 0f && search != null) {
+        search.close();
+      }
+    }
+  }
+
+  private void setSearchModeFactor (float factor) {
+    if (this.searchModeFactor == factor) {
+      return;
+    }
+    this.searchModeFactor = factor;
+    if (search != null) {
+      final int visibility = factor > 0f ? View.VISIBLE : View.GONE;
+      View searchHeaderView = search.getHeaderView();
+      searchHeaderView.setVisibility(visibility);
+      searchHeaderView.setAlpha(factor);
+      View searchContentView = search.getContentView();
+      searchContentView.setVisibility(visibility);
+      searchContentView.setAlpha(factor);
+      searchContentView.setTranslationY(Screen.dp(16f) * (1f - factor));
+    }
+    if (!textFormattingMode) {
+      pager.setAlpha(1f - factor);
+      pager.setVisibility(factor == 1f ? View.INVISIBLE : View.VISIBLE);
+    }
+    if (searchBarView != null) {
+      searchBarView.setAlpha(1f - factor);
+    }
+    if (factor == 1f) {
+      // The bar faded out with the lists, put it back under the header for the next pull.
+      setSearchBarOffset(0f, false);
+    }
+    updateSectionHeadersAlpha();
+  }
+
+  private boolean isImeVisible () {
+    return extraBottomInset > extraBottomInsetWithoutKeyboard;
+  }
+
+  private void showSearchKeyboard () {
+    if (search == null) {
+      return;
+    }
+    // Let the keyboard animate: the chat and the panel follow it frame by frame.
+    Keyboard.show(search.getInput());
+  }
+
+  private void hideSearchKeyboard () {
+    if (search == null) {
+      return;
+    }
+    Keyboard.hide(search.getInput());
+  }
+
+  /* Search bar revealed by pulling the list down, like the hidden archive */
+
+  private boolean isRevealDragging, isRevealArmed, isRevealFlinging;
+  private final NestedScrollingParentHelper nestedScrollingHelper = new NestedScrollingParentHelper(this);
+
+  private void setSearchBarOffset (float offset, boolean animated) {
+    if (searchBarView == null) {
+      return;
+    }
+    offset = Math.max(0f, Math.min(EmojiSearchBarView.getBarHeight(), offset));
+    if (animated && getVisibility() == View.VISIBLE) {
+      if (searchBarAnimator == null) {
+        searchBarAnimator = new FactorAnimator(SEARCH_BAR_ANIMATOR, this, AnimatorUtils.DECELERATE_INTERPOLATOR, 180L, searchBarOffset);
+      } else {
+        searchBarAnimator.forceFactor(searchBarOffset);
+      }
+      searchBarAnimator.animateTo(offset);
+    } else {
+      if (searchBarAnimator != null) {
+        searchBarAnimator.cancel();
+        searchBarAnimator.forceFactor(offset);
+      }
+      applySearchBarOffset(offset);
+    }
+  }
+
+  private void moveSearchBarBy (float delta) {
+    if (searchBarAnimator != null && searchBarAnimator.isAnimating()) {
+      searchBarAnimator.cancel();
+    }
+    applySearchBarOffset(searchBarOffset + delta);
+    if (searchBarAnimator != null) {
+      searchBarAnimator.forceFactor(searchBarOffset);
+    }
+  }
+
+  private void applySearchBarOffset (float offset) {
+    if (searchBarView == null) {
+      return;
+    }
+    final int barHeight = EmojiSearchBarView.getBarHeight();
+    offset = Math.max(0f, Math.min(barHeight, offset));
+    if (this.searchBarOffset != offset) {
+      this.searchBarOffset = offset;
+      pager.setTranslationY(offset);
+      searchBarView.setTranslationY(offset - barHeight);
+      searchBarView.setRevealFactor(offset / barHeight);
+      searchBarView.setVisibility(offset > 0f ? View.VISIBLE : View.INVISIBLE);
+    }
+  }
+
+  private void settleSearchBar () {
+    if (searchBarView == null || (searchBarAnimator != null && searchBarAnimator.isAnimating())) {
+      return;
+    }
+    final int barHeight = EmojiSearchBarView.getBarHeight();
+    if (searchBarOffset > 0f && searchBarOffset < barHeight) {
+      setSearchBarOffset(searchBarOffset >= barHeight / 2f ? barHeight : 0f, true);
+    }
+  }
+
+  private boolean isCurrentPageView (View target) {
+    if (pager == null) {
+      return false;
+    }
+    ViewController<?> c = adapter.getCachedItem(pager.getCurrentItem());
+    View pageView = c != null ? c.getValue() : null;
+    View view = target;
+    while (view != null && view != this) {
+      if (view == pageView) {
+        return true;
+      }
+      android.view.ViewParent parent = view.getParent();
+      view = parent instanceof View ? (View) parent : null;
+    }
+    return false;
+  }
+
+  private boolean canRevealSearchBar (View target) {
+    return searchBarView != null && !inSearchMode && searchModeFactor == 0f && !textFormattingMode &&
+      scrollState == ViewPager.SCROLL_STATE_IDLE && currentPageFactor == pager.getCurrentItem() &&
+      getSearchModeForCurrentPage() != EmojiLayoutSearch.Mode.NONE && isCurrentPageView(target);
+  }
+
+  private void updateSearchBarHint () {
+    if (searchBarView != null) {
+      searchBarView.setHint(getSearchModeForCurrentPage() == EmojiLayoutSearch.Mode.STICKERS ? R.string.SearchStickersHint : R.string.SearchEmojiHint);
+    }
+  }
+
+  @Override
+  public boolean onStartNestedScroll (@NonNull View child, @NonNull View target, int axes, int type) {
+    if ((axes & ViewCompat.SCROLL_AXIS_VERTICAL) == 0 || searchBarView == null) {
+      return false;
+    }
+    return searchBarOffset > 0f || canRevealSearchBar(target);
+  }
+
+  @Override
+  public void onNestedScrollAccepted (@NonNull View child, @NonNull View target, int axes, int type) {
+    nestedScrollingHelper.onNestedScrollAccepted(child, target, axes, type);
+    if (type == ViewCompat.TYPE_TOUCH) {
+      isRevealDragging = true;
+      isRevealFlinging = false;
+      // Same as the hidden archive: only a drag that starts at the top of the list reveals it.
+      isRevealArmed = !target.canScrollVertically(-1) && canRevealSearchBar(target);
+      if (searchBarAnimator != null && searchBarAnimator.isAnimating()) {
+        searchBarAnimator.cancel();
+      }
+      if (isRevealArmed && searchBarOffset == 0f) {
+        updateSearchBarHint();
+      }
+    } else {
+      isRevealFlinging = true;
+    }
+  }
+
+  @Override
+  public void onStopNestedScroll (@NonNull View target, int type) {
+    nestedScrollingHelper.onStopNestedScroll(target, type);
+    if (type == ViewCompat.TYPE_TOUCH) {
+      isRevealDragging = false;
+      isRevealArmed = false;
+      if (!isRevealFlinging) {
+        settleSearchBar();
+      }
+    } else {
+      isRevealFlinging = false;
+      if (!isRevealDragging) {
+        settleSearchBar();
+      }
+    }
+  }
+
+  @Override
+  public void onNestedScroll (@NonNull View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed, int type, @NonNull int[] consumed) {
+    if (dyUnconsumed < 0 && type == ViewCompat.TYPE_TOUCH && (isRevealArmed || searchBarOffset > 0f) && searchBarView != null) {
+      final float available = EmojiSearchBarView.getBarHeight() - searchBarOffset;
+      if (available > 0f) {
+        final int consume = (int) Math.max(dyUnconsumed, -Math.ceil(available));
+        moveSearchBarBy(-consume);
+        consumed[1] += consume;
+      }
+    }
+  }
+
+  @Override
+  public void onNestedScroll (@NonNull View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed, int type) {
+    onNestedScroll(target, dxConsumed, dyConsumed, dxUnconsumed, dyUnconsumed, type, new int[2]);
+  }
+
+  @Override
+  public void onNestedPreScroll (@NonNull View target, int dx, int dy, @NonNull int[] consumed, int type) {
+    if (dy > 0 && searchBarOffset > 0f) {
+      final int consume = (int) Math.min(dy, Math.ceil(searchBarOffset));
+      moveSearchBarBy(-consume);
+      consumed[1] = consume;
+    }
+  }
+
+  @Override
+  public boolean onNestedPreFling (@NonNull View target, float velocityX, float velocityY) {
+    final int barHeight = EmojiSearchBarView.getBarHeight();
+    if (searchBarView != null && velocityY < 0 && searchBarOffset > 0f && searchBarOffset < barHeight) {
+      // Flung back down while half revealed: finish revealing instead of scrolling.
+      setSearchBarOffset(barHeight, true);
+      return true;
+    }
+    return false;
+  }
+
+  @Override
+  public boolean onNestedFling (@NonNull View target, float velocityX, float velocityY, boolean consumed) {
+    return false;
+  }
+
+  @Override
+  public int getNestedScrollAxes () {
+    return nestedScrollingHelper.getNestedScrollAxes();
+  }
+
+  @Override
+  public boolean onStartNestedScroll (@NonNull View child, @NonNull View target, int nestedScrollAxes) {
+    return onStartNestedScroll(child, target, nestedScrollAxes, ViewCompat.TYPE_TOUCH);
+  }
+
+  @Override
+  public void onNestedScrollAccepted (@NonNull View child, @NonNull View target, int axes) {
+    onNestedScrollAccepted(child, target, axes, ViewCompat.TYPE_TOUCH);
+  }
+
+  @Override
+  public void onStopNestedScroll (@NonNull View target) {
+    onStopNestedScroll(target, ViewCompat.TYPE_TOUCH);
+  }
+
+  @Override
+  public void onNestedScroll (@NonNull View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {
+    onNestedScroll(target, dxConsumed, dyConsumed, dxUnconsumed, dyUnconsumed, ViewCompat.TYPE_TOUCH);
+  }
+
+  @Override
+  public void onNestedPreScroll (@NonNull View target, int dx, int dy, @NonNull int[] consumed) {
+    onNestedPreScroll(target, dx, dy, consumed, ViewCompat.TYPE_TOUCH);
   }
 
 }

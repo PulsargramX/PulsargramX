@@ -48,8 +48,8 @@ class ReleaseChangesTest(unittest.TestCase):
         self.git("commit", "--allow-empty", "--message", message)
         return self.git("rev-parse", "HEAD")
 
-    def test_uses_all_exported_changes_since_success_and_deduplicates(self):
-        self.commit("Published snapshot", ["Earlier public fix"])
+    def test_uses_all_listed_changes_since_success_and_deduplicates(self):
+        self.commit("Published snapshot", ["Earlier fix"])
         self.git("tag", "telegram-last-success")
         self.commit("Update shared client source", ["Fix keyboard animation"])
         self.commit("Update shared client source", [])
@@ -58,7 +58,7 @@ class ReleaseChangesTest(unittest.TestCase):
                          ["Fix keyboard animation", "Improve topic previews"])
 
     def test_republishing_same_commit_has_no_changes(self):
-        self.commit("Published snapshot", ["Earlier public fix"])
+        self.commit("Published snapshot", ["Earlier fix"])
         self.git("tag", "telegram-last-success")
         self.assertEqual(UPLOAD.get_release_changes(), [])
 
@@ -68,30 +68,30 @@ class ReleaseChangesTest(unittest.TestCase):
         self.commit("Fix CI configuration", [], ".github/workflows/build.yml")
         self.assertEqual(UPLOAD.get_release_changes(), [])
 
-    def test_legacy_snapshots_are_summarized_without_subjects_or_private_files(self):
+    def test_legacy_snapshots_are_summarized_without_subjects_or_non_client_files(self):
         self.commit("Published snapshot")
         self.git("tag", "telegram-last-success")
         self.commit("Update shared client source", path="app/src/main/java/widget/RootFrameLayout.java")
-        self.commit("Personal customization", path=".personal/java/ClientPolicy.java")
-        self.commit("Private build detail", path="scripts/build.py")
+        self.commit("Document build steps", path="docs/BUILD.md")
+        self.commit("Tune build script", path="scripts/build.py")
         self.assertEqual(UPLOAD.get_release_changes(), ["Improve keyboard and input panel behavior"])
 
     def test_first_push_uses_event_baseline_without_success_marker(self):
-        before = self.commit("Published snapshot", ["Earlier public fix"])
+        before = self.commit("Published snapshot", ["Earlier fix"])
         self.commit("Update shared client source", ["Improve topic previews"])
         event = self.repository / "event.json"
         event.write_text(json.dumps({"before": before,
-                                    "commits": [{"message": "Personal-only customization"}]}))
+                                    "commits": [{"message": "Unrelated push message"}]}))
         with mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event)}):
             self.assertEqual(UPLOAD.get_release_changes(), ["Improve topic previews"])
 
     def test_no_baseline_uses_current_snapshot(self):
-        self.commit("Old snapshot", ["Earlier public fix"])
+        self.commit("Old snapshot", ["Earlier fix"])
         self.commit("Update shared client source", ["Improve topic previews"])
         self.assertEqual(UPLOAD.get_release_changes(), ["Improve topic previews"])
 
     def test_success_marker_takes_priority_over_push_baseline(self):
-        self.commit("Published snapshot", ["Earlier public fix"])
+        self.commit("Published snapshot", ["Earlier fix"])
         self.git("tag", "telegram-last-success")
         before = self.commit("Failed publication", ["Fix keyboard animation"])
         self.commit("Retry publication", [])
@@ -100,10 +100,10 @@ class ReleaseChangesTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event)}):
             self.assertEqual(UPLOAD.get_release_changes(), ["Fix keyboard animation"])
 
-    def test_ignores_message_body_outside_exported_section(self):
+    def test_ignores_message_body_outside_changes_section(self):
         self.commit("Published snapshot")
         self.git("tag", "telegram-last-success")
-        self.commit("Private title\n\nPrivate implementation details\n- Private feature\n",
+        self.commit("Internal title\n\nImplementation details\n- Unlisted detail\n",
                     ["Improve topic previews"])
         self.assertEqual(UPLOAD.get_release_changes(), ["Improve topic previews"])
 
@@ -134,7 +134,7 @@ class UploadConfigurationTest(unittest.TestCase):
         with self.assertRaisesRegex(UPLOAD.ConfigurationError, "Missing repository secrets"):
             UPLOAD.upload_configuration({})
 
-    def test_caption_shows_public_changes_and_handles_republication(self):
+    def test_caption_shows_client_changes_and_handles_republication(self):
         self.assertEqual(
             UPLOAD.build_caption("0.1817", ["Fix keyboard animation"], 1024),
             "🔨 New Build\nPulsargram X v0.1817\n\nChanges:\n- Fix keyboard animation",

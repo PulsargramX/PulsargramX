@@ -124,13 +124,40 @@ class CommandLineTest(unittest.TestCase):
            patch.object(VERIFY, "verify_tdlib") as tdlib, \
            patch.object(VERIFY, "verify_profiles") as profiles, \
            patch.object(VERIFY, "local_signing_config") as local, \
-           patch.object(VERIFY.subprocess, "run") as public_audit, \
+           patch.object(VERIFY.subprocess, "run") as scan, \
+           patch.dict(os.environ, {"RELEASE_DENYLIST": ""}), \
            contextlib.redirect_stdout(io.StringIO()):
         VERIFY.main(["release.apk", "--build-tools", "sdk/build-tools/37.0.0",
-                     "--expected-certificate", "ABC", "--project-root", str(root)])
+                     "--expected-certificate", "ABC", "--project-root", str(root),
+                     "--expected-package", "com.pulsargram.x"])
         tdlib.assert_called_once_with(root, Path("release.apk"))
-        profiles.assert_called_once_with(root, Path("release.apk"), "publicLatestRelease")
+        profiles.assert_called_once_with(root, Path("release.apk"), "latestRelease")
         local.assert_not_called()
+        scan.assert_not_called()
+
+  def test_package_defaults_to_local_application_id_and_denylist_scans_the_apk(self):
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory)
+      (root / "version.properties").write_text("version.app=1814\n")
+      (root / "local.properties").write_text("app.id=org.example.other\n")
+      with patch.object(VERIFY, "signer", return_value="abc"), \
+           patch.object(VERIFY, "manifest", return_value=("com.pulsargram.x", 1814001)), \
+           patch.object(VERIFY, "verify_tdlib"), patch.object(VERIFY, "verify_profiles"), \
+           contextlib.redirect_stdout(io.StringIO()):
+        arguments = ["release.apk", "--build-tools", "tools", "--expected-certificate", "abc",
+                     "--project-root", str(root)]
+        with self.assertRaisesRegex(ValueError, "expected package"):
+          VERIFY.main(arguments)
+        with patch.object(VERIFY, "label", return_value="Other"), \
+             self.assertRaisesRegex(ValueError, "expected name"):
+          VERIFY.main([*arguments, "--expected-package", "com.pulsargram.x",
+                       "--expected-name", "Pulsargram X"])
+        with patch.object(VERIFY.subprocess, "run") as scan, \
+             patch.dict(os.environ, {"RELEASE_DENYLIST": "pattern"}):
+          VERIFY.main([*arguments, "--expected-package", "com.pulsargram.x"])
+        command = scan.call_args.args[0]
+        self.assertTrue(command[1].endswith("scan-denylist.py"))
+        self.assertEqual(command[command.index("--apk") + 1], "release.apk")
 
   def test_explicit_signing_arguments_are_still_required_without_local_flag(self):
     with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
@@ -148,44 +175,44 @@ class CommandLineTest(unittest.TestCase):
            patch.object(VERIFY, "verify_tdlib"), patch.object(VERIFY, "verify_profiles"), \
            patch.object(VERIFY.subprocess, "run"), \
            contextlib.redirect_stdout(io.StringIO()):
-        VERIFY.main(["release.apk", "--project-root", str(root), "--local-signing-config"])
+        VERIFY.main(["release.apk", "--project-root", str(root), "--local-signing-config",
+                     "--expected-package", "com.pulsargram.x"])
         signer.assert_called_once_with(tools, Path("release.apk"))
 
 
 
 class ReleaseProfilesTest(unittest.TestCase):
-  def test_sdk_profiles_are_verified_for_both_editions(self):
+  def test_profiles_are_verified_for_each_sdk_variant(self):
     from zipfile import ZipFile
-    for edition in ("public", "personal"):
-      for sdk in ("latest", "qrs", "nop"):
-        with self.subTest(edition=edition, sdk=sdk), tempfile.TemporaryDirectory() as directory:
-          root = Path(directory)
-          variant = edition + sdk.capitalize() + "Release"
-          saved = root / f"app/src/{sdk}Release/generated/baselineProfiles"
-          saved.mkdir(parents=True)
-          intermediates = root / "app/build/intermediates"
-          for kind, name in (("art", "baseline-prof.txt"), ("startup", "startup-prof.txt")):
-            rule = "HLorg/thunderdog/challegram/MainActivity;"
-            (saved / name).write_text(rule + "\n")
-            merged = intermediates / f"merged_{kind}_profile/{variant}" / name
-            merged.parent.mkdir(parents=True)
-            merged.write_text(rule + "\n")
-          apk = root / "release.apk"
-          with ZipFile(apk, "w") as archive:
-            for kind, name, magic in (("binary_art_profile", "baseline.prof", b"pro\0"),
-                                     ("binary_art_profile_metadata", "baseline.profm", b"prm\0")):
-              compiled = intermediates / kind / variant / name
-              compiled.parent.mkdir(parents=True)
-              compiled.write_bytes(magic + b"fixture")
-              archive.writestr("assets/dexopt/" + name, compiled.read_bytes())
-            for library in ("libtgxjni.so", "libtgcallsjni.so", "libtdjni.so",
-                            "libleveldbjni.so", "libcryptox.so", "libsslx.so"):
-              archive.writestr("lib/arm64-v8a/" + library, b"\x7fELFfixture")
-          with contextlib.redirect_stdout(io.StringIO()):
-            VERIFY.verify_profiles(root, apk, variant)
-          merged.write_text("")
-          with self.assertRaisesRegex(ValueError, "profile is missing"):
-            VERIFY.verify_profiles(root, apk, variant)
+    for sdk in ("latest", "qrs", "nop"):
+      with self.subTest(sdk=sdk), tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        variant = sdk + "Release"
+        saved = root / f"app/src/{sdk}Release/generated/baselineProfiles"
+        saved.mkdir(parents=True)
+        intermediates = root / "app/build/intermediates"
+        for kind, name in (("art", "baseline-prof.txt"), ("startup", "startup-prof.txt")):
+          rule = "HLorg/thunderdog/challegram/MainActivity;"
+          (saved / name).write_text(rule + "\n")
+          merged = intermediates / f"merged_{kind}_profile/{variant}" / name
+          merged.parent.mkdir(parents=True)
+          merged.write_text(rule + "\n")
+        apk = root / "release.apk"
+        with ZipFile(apk, "w") as archive:
+          for kind, name, magic in (("binary_art_profile", "baseline.prof", b"pro\0"),
+                                   ("binary_art_profile_metadata", "baseline.profm", b"prm\0")):
+            compiled = intermediates / kind / variant / name
+            compiled.parent.mkdir(parents=True)
+            compiled.write_bytes(magic + b"fixture")
+            archive.writestr("assets/dexopt/" + name, compiled.read_bytes())
+          for library in ("libtgxjni.so", "libtgcallsjni.so", "libtdjni.so",
+                          "libleveldbjni.so", "libcryptox.so", "libsslx.so"):
+            archive.writestr("lib/arm64-v8a/" + library, b"\x7fELFfixture")
+        with contextlib.redirect_stdout(io.StringIO()):
+          VERIFY.verify_profiles(root, apk, variant)
+        merged.write_text("")
+        with self.assertRaisesRegex(ValueError, "profile is missing"):
+          VERIFY.verify_profiles(root, apk, variant)
 
 
 if __name__ == "__main__":

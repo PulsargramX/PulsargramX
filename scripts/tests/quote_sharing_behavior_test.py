@@ -316,7 +316,7 @@ public class QuoteSharingTest {
       "public void openChat (final TdlibDelegate context, final @NonNull TdApi.Chat chatFinal,",
     )
     self.assertIn("new ForumTopicsController.Arguments(chat).setShareItem(shareItem)", navigation)
-    self.assertIn("chat.viewAsTopics || shareItem instanceof MessagesController.ReplyInfo", navigation)
+    self.assertIn("!tdlib.hasTopicTabs(chat)) || shareItem instanceof MessagesController.ReplyInfo", navigation)
     self.assertIn("closeSelectMode(animatedHeader)", java_method(
       read(UI + "MessagesController.java"),
       "private void finishSelectMode (int position, boolean animatedHeader)",

@@ -352,38 +352,12 @@ public class MessagesAdapter extends RecyclerView.Adapter<MessagesHolder> {
     }
     TGMessage msg = items.remove(fromIndex);
     items.add(toIndex, msg);
-
-    TGMessage topMessage = getMessage(toIndex + 1);
-
-    msg.mergeWith(topMessage, toIndex == 0);
-    msg.rebuildLayout();
-
-    if (topMessage != null) {
-      topMessage.mergeWith(getMessage(toIndex + 2), false);
-      topMessage.rebuildLayout();
-    }
-
     notifyItemMoved(fromIndex, toIndex);
-    if (topMessage != null) {
-      notifyItemRangeChanged(toIndex, 2);
-    } else {
-      notifyItemChanged(toIndex);
-    }
 
-    int lookupIndex = fromIndex < toIndex ? fromIndex - 1 : toIndex;
-
-    TGMessage currentMessage = getMessage(lookupIndex);
-    TGMessage bottomMessage = getMessage(lookupIndex - 1);
-
-    if (bottomMessage != null) {
-      bottomMessage.mergeWith(currentMessage, lookupIndex == 1);
-      bottomMessage.rebuildLayout();
-      notifyItemChanged(lookupIndex - 1);
-    } else if (currentMessage != null) {
-      currentMessage.mergeWith(getMessage(lookupIndex + 1), lookupIndex == 0);
-      currentMessage.rebuildLayout();
-      notifyItemChanged(lookupIndex);
-    }
+    // Join the messages around the vacated position, then place the moved message.
+    // Both refreshes redraw the older neighbor, whose tail and padding change too.
+    updateMessageMerging(fromIndex > toIndex ? fromIndex : Math.max(fromIndex - 1, 0));
+    updateMessageMerging(toIndex);
   }
 
   public TGMessage removeItem (int index) {
@@ -394,18 +368,9 @@ public class MessagesAdapter extends RecyclerView.Adapter<MessagesHolder> {
     msg.onDestroy();
     notifyItemRemoved(index);
     if (items.size() != 0) {
-      TGMessage currentMessage = getMessage(index);
-      TGMessage bottomMessage = getMessage(index - 1);
-
-      if (bottomMessage != null) {
-        bottomMessage.mergeWith(currentMessage, index == 1);
-        bottomMessage.rebuildLayout();
-        notifyItemChanged(index - 1);
-      } else if (currentMessage != null) {
-        currentMessage.mergeWith(getMessage(index + 1), index == 0);
-        currentMessage.rebuildLayout();
-        notifyItemChanged(index);
-      }
+      // Join the neighbors of the removed message. The older one also changes its
+      // tail and bottom padding, so it must be redrawn along with the newer one.
+      updateMessageMerging(Math.min(Math.max(index - 1, 0), items.size() - 1));
     } else {
       notifyItemRangeInserted(0, getItemCount());
     }

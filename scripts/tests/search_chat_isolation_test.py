@@ -101,6 +101,8 @@ public class SearchChatIsolationTest {
     String highlightPollOptionId;
     Runnable pendingQuoteScroll;
     long[] returnToMessageIds;
+    Object[] returnToStates;
+    Object returnState;
     int highlightMode;
     long lastViewedMentionMessageId, lastViewedReactionMessageId, requestedChat;
     Object chatAdmins, mentionsHandler, reactionsHandler, closestMentions, closestUnreadReactions;

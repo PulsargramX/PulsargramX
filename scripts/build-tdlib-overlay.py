@@ -30,13 +30,20 @@ def tracked_files(source):
   return sorted(Path(os.fsdecode(name)) for name in result.split(b"\0") if name)
 
 
+# Bumps of the app's version don't change TDLib; only versions of its build tools do.
+TOOL_VERSIONS = ("version.cmake", "version.ndk_primary", "version.ndk_legacy")
+
+
 def fingerprint(source, files, patches, wrapper, version):
   digest = hashlib.sha256()
   for name, path in [(str(p), source / p) for p in files] + [
       ("patch/" + p.name, p) for p in patches] + [
-      ("builder", Path(__file__)), ("Client.java", wrapper), ("version", version)]:
+      ("builder", Path(__file__)), ("Client.java", wrapper)]:
     digest.update(name.encode() + b"\0")
     digest.update(path.read_bytes() if path.is_file() else b"missing")
+  tools = properties(version) if version.is_file() else {}
+  digest.update(b"version\0" + "".join(
+    f"{key}={tools.get(key, '')}\n" for key in TOOL_VERSIONS).encode())
   return digest.hexdigest()[:40]
 
 

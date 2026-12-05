@@ -113,6 +113,7 @@ public class ForumTopicsController extends TelegramViewController<ForumTopicsCon
   private boolean isLoading;
   private int topicsLoadGeneration;
   private boolean isSubscribedToUpdates;
+  private boolean knownHasForumTabs;
   private String currentSearchQuery;
   private boolean searchInMessages = true; // Toggle between topic name search and message search (default: messages)
   private List<TopicMessageSearchResult> messageSearchResults = new ArrayList<>();
@@ -747,8 +748,26 @@ public class ForumTopicsController extends TelegramViewController<ForumTopicsCon
       tdlib.listeners().unsubscribeFromChatUpdates(chatId, this);
       tdlib.listeners().unsubscribeFromSettingsUpdates(chatId, this);
       tdlib.listeners().unsubscribeFromSettingsUpdates(this);
+      if (ChatId.isSupergroup(chatId)) {
+        tdlib.cache().unsubscribeFromSupergroupUpdates(ChatId.toSupergroupId(chatId), this);
+      }
       isSubscribedToUpdates = false;
     }
+  }
+
+  /** Replaces the topic list with the messages of all topics, as the chat itself. */
+  private void replaceWithChat () {
+    // Created directly: opening the chat through TdlibUi would show this list again.
+    MessagesController messagesController = new MessagesController(context, tdlib);
+    messagesController.setShareItem(getArguments().shareItem);
+    messagesController.setArguments(tdlib.hasTopicTabs(chat) ?
+      MessagesController.Arguments.forForumTab(tdlib, null, chat, tdlib.settings().getForumLastTab(chatId), null) :
+      new MessagesController.Arguments(tdlib, null, chat, null, null, null));
+    // Remove this controller from stack after transition
+    messagesController.addOneShotFocusListener(() -> {
+      messagesController.destroyStackItemAt(messagesController.stackSize() - 2);
+    });
+    navigateTo(messagesController);
   }
 
   @Override
@@ -766,17 +785,7 @@ public class ForumTopicsController extends TelegramViewController<ForumTopicsCon
       // Set viewAsTopics to false and open as unified chat
       tdlib.client().send(new TdApi.ToggleChatViewAsTopics(chatId, false), result -> {
         if (result.getConstructor() == TdApi.Ok.CONSTRUCTOR) {
-          tdlib.ui().post(() -> {
-            // Create MessagesController directly to prevent re-opening in tabs mode
-            MessagesController messagesController = new MessagesController(context, tdlib);
-            messagesController.setShareItem(getArguments().shareItem);
-            messagesController.setArguments(new MessagesController.Arguments(null, chat, null, null, null, 0, null));
-            // Remove this controller from stack after transition
-            messagesController.addOneShotFocusListener(() -> {
-              messagesController.destroyStackItemAt(messagesController.stackSize() - 2);
-            });
-            navigateTo(messagesController);
-          });
+          runOnUiThreadOptional(this::replaceWithChat);
         }
       });
     } else if (id == R.id.btn_mute) {
@@ -831,6 +840,10 @@ public class ForumTopicsController extends TelegramViewController<ForumTopicsCon
       tdlib.listeners().subscribeToChatUpdates(chatId, this);
       tdlib.listeners().subscribeToSettingsUpdates(chatId, this);
       tdlib.listeners().subscribeToSettingsUpdates(this);
+      if (ChatId.isSupergroup(chatId)) {
+        knownHasForumTabs = tdlib.hasForumTabs(chatId);
+        tdlib.cache().subscribeToSupergroupUpdates(ChatId.toSupergroupId(chatId), this);
+      }
       isSubscribedToUpdates = true;
     }
     showSharedTopics(false);
@@ -982,243 +995,23 @@ public class ForumTopicsController extends TelegramViewController<ForumTopicsCon
   }
 
   private void showTopicOptions (TdApi.ForumTopic topic) {
-    IntList ids = new IntList(5);
-    IntList icons = new IntList(5);
-    IntList colors = new IntList(5);
-    ArrayList<String> strings = new ArrayList<>();
+    ForumTopicActions.showTopicOptions(this, chat, topic, this::onTopicDeleted);
+  }
 
-    boolean canManage = canManageTopics();
-    boolean canDelete = canDeleteTopics();
-
-    // Admin-only: Pin/Unpin
-    if (canManage) {
-      if (topic.isPinned) {
-        ids.append(R.id.btn_unpinTopic);
-        icons.append(R.drawable.deproko_baseline_pin_undo_24);
-        colors.append(OptionColor.NORMAL);
-        strings.add(Lang.getString(R.string.UnpinTopic));
-      } else {
-        ids.append(R.id.btn_pinTopic);
-        icons.append(R.drawable.deproko_baseline_pin_24);
-        colors.append(OptionColor.NORMAL);
-        strings.add(Lang.getString(R.string.PinTopic));
-      }
-
-      // Admin-only: Close/Reopen
-      if (topic.info.isClosed) {
-        ids.append(R.id.btn_reopenTopic);
-        icons.append(R.drawable.baseline_lock_24);
-        colors.append(OptionColor.NORMAL);
-        strings.add(Lang.getString(R.string.ReopenTopic));
-      } else {
-        ids.append(R.id.btn_closeTopic);
-        icons.append(R.drawable.baseline_lock_24);
-        colors.append(OptionColor.NORMAL);
-        strings.add(Lang.getString(R.string.CloseTopic));
-      }
+  private void onTopicDeleted (int topicId) {
+    if (isDestroyed() || topics == null) {
+      return;
     }
-
-    // Admin-only: Edit
-    if (canManage) {
-      ids.append(R.id.btn_editTopic);
-      icons.append(R.drawable.baseline_edit_24);
-      colors.append(OptionColor.NORMAL);
-      strings.add(Lang.getString(R.string.EditTopic));
-
-      // Admin-only: Change Icon (not for General topic)
-      if (!topic.info.isGeneral) {
-        ids.append(R.id.btn_editTopicIcon);
-        icons.append(R.drawable.baseline_palette_24);
-        colors.append(OptionColor.NORMAL);
-        strings.add(Lang.getString(R.string.ChangeTopicIcon));
-      }
+    if (allTopics != null) {
+      int allIndex = findTopic(allTopics, topicId);
+      if (allIndex >= 0) allTopics.remove(allIndex);
     }
-
-    // Private bot capability permits creation and deletion, but not forum administration.
-    if (canDelete && !topic.info.isGeneral) {
-      ids.append(R.id.btn_deleteTopic);
-      icons.append(R.drawable.baseline_delete_24);
-      colors.append(OptionColor.RED);
-      strings.add(Lang.getString(R.string.DeleteTopic));
+    int index = findTopic(topics, topicId);
+    if (index >= 0) {
+      topics.remove(index);
+      if (adapter.isShowingTopics()) adapter.setTopics(topics, null);
+      updateEmptyView();
     }
-
-    showOptions(topic.info.name, ids.get(), strings.toArray(new String[0]), colors.get(), icons.get(), (itemView, id) -> {
-      if (id == R.id.btn_pinTopic) {
-        toggleTopicPinned(topic, true);
-      } else if (id == R.id.btn_unpinTopic) {
-        toggleTopicPinned(topic, false);
-      } else if (id == R.id.btn_closeTopic) {
-        toggleTopicClosed(topic, true);
-      } else if (id == R.id.btn_reopenTopic) {
-        toggleTopicClosed(topic, false);
-      } else if (id == R.id.btn_editTopic) {
-        editTopic(topic);
-      } else if (id == R.id.btn_editTopicIcon) {
-        showTopicIconPicker(topic);
-      } else if (id == R.id.btn_deleteTopic) {
-        deleteTopic(topic);
-      }
-      return true;
-    });
-  }
-
-  private void toggleTopicPinned (TdApi.ForumTopic topic, boolean pinned) {
-    tdlib.client().send(new TdApi.ToggleForumTopicIsPinned(topic.info.chatId, topic.info.forumTopicId, pinned), result -> {
-      if (result.getConstructor() == TdApi.Error.CONSTRUCTOR) {
-        UI.post(() -> UI.showError(result));
-      }
-    });
-  }
-
-  private void toggleTopicClosed (TdApi.ForumTopic topic, boolean closed) {
-    tdlib.client().send(new TdApi.ToggleForumTopicIsClosed(topic.info.chatId, topic.info.forumTopicId, closed), result -> {
-      if (result.getConstructor() == TdApi.Error.CONSTRUCTOR) {
-        UI.post(() -> UI.showError(result));
-      }
-    });
-  }
-
-  private void editTopic (TdApi.ForumTopic topic) {
-    openInputAlert(
-      Lang.getString(R.string.EditTopic),
-      Lang.getString(R.string.TopicNameHint),
-      R.string.Done,
-      R.string.Cancel,
-      topic.info.name,
-      (inputView, result) -> {
-        String newName = result.trim();
-        if (newName.isEmpty()) {
-          inputView.setInErrorState(true);
-          return false;
-        }
-        if (newName.length() > 128) {
-          inputView.setInErrorState(true);
-          return false;
-        }
-        // Edit the topic with new name, keep existing icon
-        tdlib.client().send(new TdApi.EditForumTopic(
-          topic.info.chatId,
-          topic.info.forumTopicId,
-          newName,
-          false, // editIconCustomEmoji
-          0 // iconCustomEmojiId (not changing)
-        ), result1 -> {
-          UI.post(() -> {
-            if (result1.getConstructor() == TdApi.Ok.CONSTRUCTOR) {
-              // Topic edited successfully, will be updated via listener
-            } else if (result1.getConstructor() == TdApi.Error.CONSTRUCTOR) {
-              UI.showError(result1);
-            }
-          });
-        });
-        return true;
-      },
-      true
-    );
-  }
-
-  private void showTopicIconPicker (TdApi.ForumTopic topic) {
-    // First, load available default topic icons from TDLib
-    tdlib.client().send(new TdApi.GetForumTopicDefaultIcons(), result -> {
-      UI.post(() -> {
-        if (result.getConstructor() == TdApi.Stickers.CONSTRUCTOR) {
-          TdApi.Stickers stickers = (TdApi.Stickers) result;
-          showTopicIconPickerWithStickers(topic, stickers.stickers);
-        } else if (result.getConstructor() == TdApi.Error.CONSTRUCTOR) {
-          UI.showError(result);
-        }
-      });
-    });
-  }
-
-  private void showTopicIconPickerWithStickers (TdApi.ForumTopic topic, TdApi.Sticker[] stickers) {
-    // Build options list
-    // First option: Reset to colored circle (if topic has custom emoji)
-    boolean hasCustomEmoji = topic.info.icon != null && topic.info.icon.customEmojiId != 0;
-
-    IntList ids = new IntList(15);
-    ArrayList<String> strings = new ArrayList<>();
-    IntList iconsList = new IntList(15);
-
-    if (hasCustomEmoji) {
-      ids.append(R.id.btn_resetIcon);
-      strings.add(Lang.getString(R.string.ResetTopicIcon));
-      iconsList.append(R.drawable.baseline_undo_24);
-    }
-
-    // Add sticker options (limit to reasonable number)
-    int maxStickers = Math.min(stickers.length, 12);
-    for (int i = 0; i < maxStickers; i++) {
-      ids.append(R.id.btn_stickerIcon0 + i);
-      // Use emoji as label if available
-      strings.add(stickers[i].emoji != null ? stickers[i].emoji : "Icon " + (i + 1));
-      iconsList.append(0); // No drawable icon, uses text
-    }
-
-    showOptions(
-      Lang.getString(R.string.ChangeTopicIcon),
-      ids.get(),
-      strings.toArray(new String[0]),
-      null,
-      iconsList.get(),
-      (itemView, id) -> {
-        if (id == R.id.btn_resetIcon) {
-          // Reset to colored circle
-          setTopicIcon(topic, 0);
-        } else {
-          // Set custom emoji icon
-          int stickerIndex = id - R.id.btn_stickerIcon0;
-          if (stickerIndex >= 0 && stickerIndex < stickers.length) {
-            // The sticker id is the custom emoji identifier for custom emoji stickers
-            setTopicIcon(topic, stickers[stickerIndex].id);
-          }
-        }
-        return true;
-      }
-    );
-  }
-
-  private void setTopicIcon (TdApi.ForumTopic topic, long customEmojiId) {
-    tdlib.client().send(new TdApi.EditForumTopic(
-      topic.info.chatId,
-      topic.info.forumTopicId,
-      topic.info.name,
-      true, // editIconCustomEmoji
-      customEmojiId // 0 = reset to colored circle, non-zero = custom emoji
-    ), result -> {
-      UI.post(() -> {
-        if (result.getConstructor() == TdApi.Error.CONSTRUCTOR) {
-          UI.showError(result);
-        }
-      });
-    });
-  }
-
-  private void deleteTopic (TdApi.ForumTopic topic) {
-    showConfirm(Lang.getStringBold(R.string.DeleteTopicConfirm, topic.info.name), Lang.getString(R.string.Delete), R.drawable.baseline_delete_24, OptionColor.RED, () -> {
-      tdlib.client().send(new TdApi.DeleteForumTopic(topic.info.chatId, topic.info.forumTopicId), result -> {
-        if (result.getConstructor() == TdApi.Ok.CONSTRUCTOR) {
-          // Remove from local list immediately
-          UI.post(() -> {
-            tdlib.removeCachedForumTopic(chatId, topic.info.forumTopicId);
-            for (int i = 0; i < topics.size(); i++) {
-              if (topics.get(i).info.forumTopicId == topic.info.forumTopicId) {
-                topics.remove(i);
-                if (allTopics != null) {
-                  int allIndex = findTopic(allTopics, topic.info.forumTopicId);
-                  if (allIndex >= 0) allTopics.remove(allIndex);
-                }
-                if (adapter.isShowingTopics()) adapter.setTopics(topics, null);
-                updateEmptyView();
-                break;
-              }
-            }
-          });
-        } else if (result.getConstructor() == TdApi.Error.CONSTRUCTOR) {
-          UI.post(() -> UI.showError(result));
-        }
-      });
-    });
   }
 
   private void showTopicFilterOptions () {
@@ -1405,54 +1198,12 @@ public class ForumTopicsController extends TelegramViewController<ForumTopicsCon
   }
 
   private void showCreateTopicDialog () {
-    openInputAlert(
-      Lang.getString(R.string.NewTopic),
-      Lang.getString(R.string.TopicNameHint),
-      R.string.Done,
-      R.string.Cancel,
-      null,
-      (inputView, result) -> {
-        String name = result.trim();
-        if (name.isEmpty()) {
-          inputView.setInErrorState(true);
-          return false;
-        }
-        if (name.length() > 128) {
-          inputView.setInErrorState(true);
-          return false;
-        }
-        createTopic(name);
-        return true;
-      },
-      true
-    );
-  }
-
-  private void createTopic (String name) {
-    // Standard topic colors from Telegram
-    int[] topicColors = {
-      0x6FB9F0, // Blue
-      0xFFD67E, // Yellow
-      0xCB86DB, // Purple
-      0x8EEE98, // Green
-      0xFF93B2, // Pink
-      0xFB6F5F  // Red
-    };
-    // Pick a random color
-    int color = topicColors[(int) (Math.random() * topicColors.length)];
-
-    TdApi.ForumTopicIcon icon = new TdApi.ForumTopicIcon(color, 0);
-
-    tdlib.client().send(new TdApi.CreateForumTopic(chatId, name, false, icon), result -> {
-      UI.post(() -> {
-        if (result.getConstructor() == TdApi.ForumTopicInfo.CONSTRUCTOR) {
-          // Reload topics to show the new one
-          isLoading = false;
-          loadTopics();
-        } else if (result.getConstructor() == TdApi.Error.CONSTRUCTOR) {
-          UI.showError(result);
-        }
-      });
+    ForumTopicActions.showCreateTopicDialog(this, chatId, info -> {
+      if (!isDestroyed()) {
+        // Reload topics to show the new one
+        isLoading = false;
+        loadTopics();
+      }
     });
   }
 
@@ -1502,77 +1253,25 @@ public class ForumTopicsController extends TelegramViewController<ForumTopicsCon
     });
   }
 
-  // Permission checks for topic actions
-  private boolean canCreateOrDeletePrivateTopics () {
-    TdApi.User user = tdlib.chatUser(chat);
-    return user != null &&
-      user.type.getConstructor() == TdApi.UserTypeBot.CONSTRUCTOR &&
-      ((TdApi.UserTypeBot) user.type).allowsUsersToCreateTopics;
-  }
-
   private boolean canCreateTopics () {
-    if (tdlib.isPrivateChatWithTopics(chat)) {
-      return canCreateOrDeletePrivateTopics();
-    }
-
-    TdApi.ChatMemberStatus status = tdlib.chatStatus(chatId);
-    if (status == null) return false;
-
-    switch (status.getConstructor()) {
-      case TdApi.ChatMemberStatusCreator.CONSTRUCTOR:
-        return true;
-      case TdApi.ChatMemberStatusAdministrator.CONSTRUCTOR:
-        return ((TdApi.ChatMemberStatusAdministrator) status).rights.canManageTopics;
-      case TdApi.ChatMemberStatusMember.CONSTRUCTOR:
-      case TdApi.ChatMemberStatusRestricted.CONSTRUCTOR:
-        // Check chat-level permissions
-        return chat != null && chat.permissions != null && chat.permissions.canCreateTopics;
-      default:
-        return false;
-    }
-  }
-
-  private boolean canDeleteTopics () {
-    if (tdlib.isPrivateChatWithTopics(chat)) {
-      return canCreateOrDeletePrivateTopics();
-    }
-    return canManageTopics();
-  }
-
-  private boolean canManageTopics () {
-    // Private bot topic capability doesn't grant forum administration rights.
-    if (tdlib.isPrivateChatWithTopics(chat)) {
-      return false;
-    }
-
-    TdApi.ChatMemberStatus status = tdlib.chatStatus(chatId);
-    if (status == null) return false;
-
-    switch (status.getConstructor()) {
-      case TdApi.ChatMemberStatusCreator.CONSTRUCTOR:
-        return true;
-      case TdApi.ChatMemberStatusAdministrator.CONSTRUCTOR:
-        return ((TdApi.ChatMemberStatusAdministrator) status).rights.canManageTopics;
-      default:
-        return false;
-    }
+    return ForumTopicActions.canCreateTopics(tdlib, chat);
   }
 
   // TdlibCache.SupergroupDataChangeListener implementation
   @Override
   public void onSupergroupUpdated (TdApi.Supergroup supergroup) {
     tdlib.ui().post(() -> {
-      if (ChatId.toSupergroupId(chatId) == supergroup.id) {
-        // Check if forum mode was disabled externally
-        if (!supergroup.isForum && chat != null) {
-          // Forum mode was disabled - navigate to regular chat view
-          navigateBack();
-          tdlib.ui().post(() -> {
-            if (!isDestroyed()) {
-              tdlib.ui().openChat(this, chat.id, new TdlibUi.ChatOpenParameters().keepStack());
-            }
-          });
-        }
+      if (isDestroyed() || chat == null || ChatId.toSupergroupId(chatId) != supergroup.id) {
+        return;
+      }
+      boolean hasForumTabs = supergroup.isForum && supergroup.hasForumTabs;
+      boolean tabsEnabled = hasForumTabs && !knownHasForumTabs;
+      knownHasForumTabs = hasForumTabs;
+      // The list no longer applies once topics are disabled, or shown as tabs of the chat.
+      // A quote destination is still picked here, whatever the layout.
+      if ((!supergroup.isForum || tabsEnabled) && isFocused() &&
+          !(getArguments().shareItem instanceof MessagesController.ReplyInfo)) {
+        replaceWithChat();
       }
     });
   }

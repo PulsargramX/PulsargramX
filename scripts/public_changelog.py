@@ -1,10 +1,7 @@
-"""Select public client changes without exporting private development metadata."""
-
-import re
-
+"""Describe user-facing client changes for release notes."""
 
 HEADING = "Public client changes:"
-CLIENT_PREFIXES = ("app/src/main/", "app/src/public/", "app/jni/", "app/thirdparty/",
+CLIENT_PREFIXES = ("app/src/main/", "app/jni/", "app/thirdparty/",
                    "tdlib/", "tgcalls/", "vkryl/", "extension/")
 
 
@@ -18,19 +15,8 @@ def client_path(name):
               parts[-1] in ("cmakelists.txt", "makefile"))
 
 
-def safe_subject(subject, patterns=()):
-  """A mixed or sensitive commit gets a summary of its public files instead."""
-  lower = subject.lower()
-  if (not subject or len(subject) > 160 or
-      any(pattern.strip().lower() in lower for pattern in patterns if pattern.strip()) or
-      re.search(r"personal|private|secret|protected|self.destruct|bypass|advert|\bads\b|"
-                r"https?://|[\w.+-]+@[\w.-]+|\b[0-9a-f]{7,64}\b|[\r\n\x00-\x1f]", lower)):
-    return None
-  return subject
-
-
 def summarize_paths(paths):
-  """Describe affected features when a safe public commit title is unavailable."""
+  """Describe affected features when no commit title describes a change."""
   changes = []
   for path in sorted(paths):
     if not client_path(path):

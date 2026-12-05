@@ -16,30 +16,43 @@ package org.thunderdog.challegram.v;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.RectF;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
 
+import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.thunderdog.challegram.component.attach.CustomItemAnimator;
 import org.thunderdog.challegram.component.chat.CustomTouchHelper;
+import org.thunderdog.challegram.component.chat.MessageView;
 import org.thunderdog.challegram.component.chat.MessagesAdapter;
+import org.thunderdog.challegram.component.chat.MessagesHolder;
 import org.thunderdog.challegram.component.chat.MessagesManager;
 import org.thunderdog.challegram.component.chat.MessagesTouchHelperCallback;
+import org.thunderdog.challegram.component.chat.StickyElements;
 import org.thunderdog.challegram.config.Config;
 import org.thunderdog.challegram.data.TGMessage;
+import org.thunderdog.challegram.loader.ComplexReceiver;
 import org.thunderdog.challegram.navigation.HeaderView;
 import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.ui.ListItem;
 import org.thunderdog.challegram.ui.MessagesController;
+import org.thunderdog.challegram.util.text.Text;
+
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 
 import me.vkryl.android.AnimatorUtils;
 import me.vkryl.android.ViewUtils;
 import me.vkryl.android.animator.FactorAnimator;
 import me.vkryl.core.MathUtils;
+import me.vkryl.core.collection.FloatList;
+import me.vkryl.core.collection.IntList;
 
 public class MessagesRecyclerView extends RecyclerView implements FactorAnimator.Target {
   public static final long ITEM_ANIMATOR_DURATION = Config.DEBUG_REACTIONS_ANIMATIONS ? 1400l : 140L;
@@ -210,7 +223,8 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
 
   public final void invalidateDate () {
     int topOffset = getTopOffset();
-    invalidate(topOffset, 0, getMeasuredWidth(), topOffset + TGMessage.getDateHeight(manager.useBubbles()));
+    // The floating topic pill follows the date, so its area below is redrawn too.
+    invalidate(0, topOffset, getMeasuredWidth(), topOffset + TGMessage.getDateHeight(manager.useBubbles()) + TGMessage.getTopicSeparatorAreaHeight() * 2);
   }
 
   public void showDateForcely () {
@@ -269,6 +283,9 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
     if (scrollFactor > 0f && e.getAction() == MotionEvent.ACTION_DOWN && isInsideDate(e.getX(), e.getY())) {
       return true;
     }
+    if (e.getAction() == MotionEvent.ACTION_DOWN && findTopicPillAt(e.getX(), e.getY()) != null) {
+      return true;
+    }
     return res;
   }
 
@@ -284,6 +301,13 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
         if (listeningClick = scrollFactor > 0f && isInsideDate(x, y)) {
           listenClickX = x;
           listenClickY = y;
+        } else {
+          TGMessage pill = findTopicPillAt(x, y);
+          if (pill != null) {
+            pressedTopicPillX = x;
+            pressedTopicPillY = y;
+          }
+          setPressedTopicPill(pill);
         }
         break;
       }
@@ -291,10 +315,14 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
         if (listeningClick && (Math.abs(listenClickX - e.getX()) > Screen.getTouchSlop() || Math.abs(listenClickY - e.getY()) > Screen.getTouchSlop())) {
           listeningClick = false;
         }
+        if (pressedTopicPill != null && (Math.abs(pressedTopicPillX - e.getX()) > Screen.getTouchSlop() || Math.abs(pressedTopicPillY - e.getY()) > Screen.getTouchSlop())) {
+          setPressedTopicPill(null);
+        }
         break;
       }
       case MotionEvent.ACTION_CANCEL: {
         listeningClick = false;
+        setPressedTopicPill(null);
         break;
       }
       case MotionEvent.ACTION_UP: {
@@ -303,6 +331,14 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
             ViewUtils.onClick(this);
           }
           listeningClick = false;
+        }
+        TGMessage pill = pressedTopicPill;
+        if (pill != null) {
+          setPressedTopicPill(null);
+          if (!pill.isDestroyed()) {
+            ViewUtils.onClick(this);
+            pill.openTopic();
+          }
         }
         break;
       }
@@ -345,30 +381,225 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
     return false;
   }
 
+  // Topic pills: buttons of the topic separators shown in the "All" tab of chats with topic
+  // tabs. The pill of the topic being read stays under the floating date until the next
+  // topic or day pushes it away.
+
+  private static final class TopicPill {
+    final RectF rect = new RectF();
+    TGMessage message;
+  }
+
+  private static final class TopicPillMedia {
+    ComplexReceiver receiver;
+    int version = -1;
+    boolean used;
+  }
+
+  private final ArrayList<TopicPill> topicPills = new ArrayList<>();
+  private int topicPillCount;
+  private final IdentityHashMap<TGMessage, TopicPillMedia> topicPillMedia = new IdentityHashMap<>();
+  private TGMessage topicLookupMessage, topicLookupResult;
+  private TGMessage pressedTopicPill;
+  private float pressedTopicPillX, pressedTopicPillY;
+
+  private @Nullable TGMessage findTopicPillAt (float x, float y) {
+    if (manager == null || manager.controller().inSelectMode()) {
+      return null;
+    }
+    int bound = Screen.dp(4f);
+    for (int i = topicPillCount - 1; i >= 0; i--) {
+      TopicPill pill = topicPills.get(i);
+      RectF rect = pill.rect;
+      if (x >= rect.left - bound && x < rect.right + bound && y >= rect.top - bound && y < rect.bottom + bound) {
+        return pill.message;
+      }
+    }
+    return null;
+  }
+
+  private void setPressedTopicPill (@Nullable TGMessage message) {
+    if (pressedTopicPill != message) {
+      pressedTopicPill = message;
+      invalidate();
+    }
+  }
+
+  /** The message that starts the run of the topic {@code message} belongs to, if it's loaded. */
+  private @Nullable TGMessage findTopicRunStart (MessagesAdapter adapter, int position, TGMessage message) {
+    int topicId = message.forumTopicId();
+    if (topicId == 0) {
+      return null;
+    }
+    TGMessage cached = topicLookupResult;
+    if (topicLookupMessage == message && cached != null && !cached.isDestroyed() &&
+      cached.hasTopicSeparator() && cached.forumTopicId() == topicId) {
+      return cached;
+    }
+    TGMessage result = null;
+    for (int i = position; i < adapter.getMessageCount(); i++) {
+      TGMessage older = adapter.getMessage(i);
+      if (older == null || older.forumTopicId() != topicId) {
+        break;
+      }
+      if (older.hasTopicSeparator()) {
+        result = older;
+        break;
+      }
+    }
+    topicLookupMessage = message;
+    topicLookupResult = result;
+    return result;
+  }
+
+  private void drawTopicPill (Canvas c, TGMessage message, float centerX, float areaTop, float alpha) {
+    if (alpha <= 0f) {
+      return;
+    }
+    TopicPillMedia media = topicPillMedia.get(message);
+    if (media == null) {
+      media = new TopicPillMedia();
+      media.receiver = new ComplexReceiver(this);
+      topicPillMedia.put(message, media);
+    }
+    media.used = true;
+    int version = message.getTopicPillMediaVersion();
+    if (media.version != version) {
+      media.version = version;
+      Text text = message.getTopicPillText();
+      if (text != null && text.hasMedia()) {
+        text.requestMedia(media.receiver);
+      } else {
+        media.receiver.clear();
+      }
+    }
+    TopicPill pill;
+    if (topicPillCount < topicPills.size()) {
+      pill = topicPills.get(topicPillCount);
+    } else {
+      topicPills.add(pill = new TopicPill());
+    }
+    message.drawTopicPill(c, pill.rect, centerX, areaTop, alpha, message == pressedTopicPill, media.receiver);
+    // A pill that is fading away can't be tapped.
+    if (!pill.rect.isEmpty() && alpha >= .5f) {
+      pill.message = message;
+      topicPillCount++;
+    }
+  }
+
+  private void releaseUnusedTopicPillMedia (boolean all) {
+    Iterator<TopicPillMedia> it = topicPillMedia.values().iterator();
+    while (it.hasNext()) {
+      TopicPillMedia media = it.next();
+      if (all || !media.used) {
+        media.receiver.performDestroy();
+        it.remove();
+      } else {
+        media.used = false;
+      }
+    }
+  }
+
+  @Override
+  protected void onDetachedFromWindow () {
+    super.onDetachedFromWindow();
+    releaseUnusedTopicPillMedia(true);
+    topicLookupMessage = topicLookupResult = null;
+    pressedTopicPill = null;
+    topicPillCount = 0;
+  }
+
+  private static @Nullable TGMessage messageOf (RecyclerView parent, View view, MessagesAdapter adapter, State state) {
+    int position = parent.getChildAdapterPosition(view);
+    return position != RecyclerView.NO_POSITION && position < state.getItemCount() ? adapter.getMessage(position) : null;
+  }
+
   private class MessagesItemDecoration extends ItemDecoration {
     protected TGMessage lastMessage;
     protected int lastTop;
     protected float lastAlpha;
+
+    // Dates are placed first, so topic pills can be pushed under them.
+    private final ArrayList<TGMessage> dateMessages = new ArrayList<>();
+    private final IntList dateTops = new IntList(8);
+    private final FloatList dateDetachFactors = new FloatList(8), dateAlphas = new FloatList(8);
+
+    private boolean topDateFloats;
+    private int topDateTop;
+    private float topDateAlpha;
+
+    private void addDate (TGMessage message, int top, float detachFactor, float alpha) {
+      dateMessages.add(message);
+      dateTops.append(top);
+      dateDetachFactors.append(detachFactor);
+      dateAlphas.append(alpha);
+    }
+
+    @Override
+    public void onDraw (Canvas c, RecyclerView parent, State state) {
+      // Before the messages, so that a changed state is drawn on this frame
+      final int visibleTop = manager.getVisibleTop(parent);
+      final int visibleBottom = manager.getVisibleBottom(parent);
+      for (int i = 0; i < parent.getChildCount(); i++) {
+        final View view = parent.getChildAt(i);
+        final MessageView messageView = MessagesHolder.findMessageView(view);
+        final TGMessage message = messageView != null ? messageView.getMessage() : null;
+        final int top = StickyElements.topOf(view);
+        if (message != null &&
+          message.needsStickyDrawAgain(visibleTop - top, visibleBottom - top)) {
+          messageView.invalidate();
+        }
+      }
+    }
+
+    private void drawStickyElements (Canvas c, RecyclerView parent) {
+      // Over the messages that added them as they drew, under the dates
+      final int visibleTop = manager.getVisibleTop(parent);
+      final int visibleBottom = manager.getVisibleBottom(parent);
+      for (int i = 0; i < parent.getChildCount(); i++) {
+        final View view = parent.getChildAt(i);
+        final MessageView messageView = MessagesHolder.findMessageView(view);
+        final TGMessage message = messageView != null ? messageView.getMessage() : null;
+        if (message != null && message.hasStickyElements()) {
+          final int top = StickyElements.topOf(view);
+          message.drawStickyElements(
+            c,
+            view.getLeft() + view.getTranslationX(),
+            top,
+            visibleTop - top,
+            visibleBottom - top,
+            view.getAlpha()
+          );
+        }
+      }
+    }
 
     @Override
     public void onDrawOver (Canvas c, RecyclerView parent, State state) {
       this.lastMessage = null;
       this.lastTop = 0;
       this.lastAlpha = 0f;
+      dateMessages.clear();
+      dateTops.clear();
+      dateDetachFactors.clear();
+      dateAlphas.clear();
+      topDateFloats = false;
+      topicPillCount = 0;
 
       MessagesAdapter adapter = (MessagesAdapter) parent.getAdapter();
       if (adapter.getMessageCount() == 0) {
+        releaseUnusedTopicPillMedia(true);
         return;
       }
 
+      drawStickyElements(c, parent);
+
       final int centerX = parent.getMeasuredWidth() / 2;
 
-      // int lastTop = 0;
       boolean hasDrawn = false;
 
       int dateHeight = TGMessage.getDateHeight(manager.useBubbles());
       int topOffset = getTopOffset();
-      // TGMessage lastMessage = null;
 
       int lastIndex = parent.getChildCount() - 1;
       while (lastIndex >= 0) {
@@ -388,7 +619,7 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
         // get the position
         final int position = params.getViewAdapterPosition();
 
-        // and finally draw the separator
+        // and finally place the date
         if (position < state.getItemCount()) {
           final TGMessage msg = adapter.getMessage(position);
           if (msg != null) {
@@ -413,7 +644,11 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
             float detachFactor = !isLast || checkTop >= 0 ? 0f : MathUtils.clamp((float) -checkTop / (float) dateHeight);
             float alpha = isLast ? scrollFactor : 1f;
             float drawAlpha = detachFactor == 1f ? alpha : 1f;
-            if (msg.drawDate(c, centerX, top, detachFactor, drawAlpha)) {
+            if (msg.hasDate()) {
+              addDate(msg, top, detachFactor, drawAlpha);
+              if (isLast && checkTop < 0) {
+                setTopDate(top, drawAlpha);
+              }
               hasDrawn = true;
               lastTop = top;
               lastMessage = msg;
@@ -424,7 +659,9 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
               Object tag = msg.getTag();
               if (tag != null) {
                 TGMessage tagMsg = (TGMessage) tag;
-                if (!tagMsg.isDestroyed() && tagMsg.drawDate(c, centerX, top, 1f, alpha)) {
+                if (!tagMsg.isDestroyed() && tagMsg.hasDate()) {
+                  addDate(tagMsg, top, 1f, alpha);
+                  setTopDate(top, alpha);
                   hasDrawn = true;
                   lastTop = top;
                   lastMessage = tagMsg;
@@ -435,7 +672,9 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
               }
               for (int j = position + 1; j < adapter.getMessageCount(); j++) {
                 TGMessage olderMessage = adapter.getMessage(j);
-                if (olderMessage != null && olderMessage.drawDate(c, centerX, top, 1f, alpha)) {
+                if (olderMessage != null && olderMessage.hasDate()) {
+                  addDate(olderMessage, top, 1f, alpha);
+                  setTopDate(top, alpha);
                   msg.setTag(olderMessage);
                   hasDrawn = true;
                   lastTop = top;
@@ -448,6 +687,74 @@ public class MessagesRecyclerView extends RecyclerView implements FactorAnimator
           }
         }
       }
+
+      drawTopicPills(c, parent, adapter, state, lastIndex, topOffset, dateHeight, centerX);
+
+      for (int i = 0; i < dateMessages.size(); i++) {
+        dateMessages.get(i).drawDate(c, centerX, dateTops.get(i), dateDetachFactors.get(i), dateAlphas.get(i));
+      }
+      dateMessages.clear();
+    }
+
+    private void setTopDate (int top, float alpha) {
+      topDateFloats = true;
+      topDateTop = top;
+      topDateAlpha = alpha;
+    }
+
+    private void drawTopicPills (Canvas c, RecyclerView parent, MessagesAdapter adapter, State state, int lastIndex, int topOffset, int dateHeight, int centerX) {
+      MessagesController controller = manager.controller();
+      if (lastIndex < 0 || !controller.needTopicSeparators(controller.getChatId())) {
+        topicLookupMessage = topicLookupResult = null;
+        releaseUnusedTopicPillMedia(true);
+        return;
+      }
+      final int areaHeight = TGMessage.getTopicSeparatorAreaHeight();
+
+      // The topic of the message at the top of the screen.
+      View topView = parent.getChildAt(lastIndex);
+      int topPosition = parent.getChildAdapterPosition(topView);
+      TGMessage topMessage = messageOf(parent, topView, adapter, state);
+      TGMessage source = topMessage != null ? findTopicRunStart(adapter, topPosition, topMessage) : null;
+      if (source != null) {
+        // Its place is right under the floating date, which only shows while scrolling.
+        float stickyTop = topOffset;
+        if (topDateFloats) {
+          stickyTop += Math.max(0, topDateTop + dateHeight - topOffset) * topDateAlpha;
+        }
+        float areaTop = stickyTop;
+        if (source == topMessage) {
+          areaTop = Math.max(areaTop, topView.getTop() + topView.getTranslationY() + source.getTopicSeparatorTop());
+        }
+        // The next day or topic below pushes it away.
+        for (int i = lastIndex; i >= 0; i--) {
+          View view = parent.getChildAt(i);
+          TGMessage message = messageOf(parent, view, adapter, state);
+          if (message == null || message == source) {
+            continue;
+          }
+          float viewTop = view.getTop() + view.getTranslationY();
+          if (message.hasDate() && !(i == lastIndex && topDateFloats)) {
+            areaTop = Math.min(areaTop, viewTop + message.getDrawDateY() - areaHeight);
+            break;
+          }
+          if (message.hasTopicSeparator()) {
+            areaTop = Math.min(areaTop, viewTop + message.getTopicSeparatorTop() - areaHeight);
+            break;
+          }
+        }
+        float alpha = areaTop >= stickyTop ? 1f : MathUtils.clamp(1f - (stickyTop - areaTop) / areaHeight);
+        drawTopicPill(c, source, centerX, areaTop, alpha);
+      }
+      // Topics that start on screen.
+      for (int i = 0; i <= lastIndex; i++) {
+        View view = parent.getChildAt(i);
+        TGMessage message = messageOf(parent, view, adapter, state);
+        if (message != null && message != source && message.hasTopicSeparator()) {
+          drawTopicPill(c, message, centerX, view.getTop() + view.getTranslationY() + message.getTopicSeparatorTop(), view.getAlpha());
+        }
+      }
+      releaseUnusedTopicPillMedia(false);
     }
   }
 }

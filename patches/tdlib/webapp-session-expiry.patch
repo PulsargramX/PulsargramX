@@ -71,8 +71,8 @@
  
 --- a/td/generate/scheme/td_api.tl
 +++ b/td/generate/scheme/td_api.tl
-@@ -11362,6 +11362,9 @@
- //@description A message was sent by an opened Web App, so the Web App needs to be closed @web_app_launch_id Identifier of Web App launch
+@@ -12339,6 +12339,9 @@
+ //@description A message was sent by an opened Web App, so the Web App needs to be closed @web_app_launch_id Identifier of the Web App launch
  updateWebAppMessageSent web_app_launch_id:int64 = Update;
  
 +//@description An opened Web App session has expired or can no longer be prolonged; the Web App must be closed @web_app_launch_id Identifier of the Web App launch @error The terminal error that closed the session

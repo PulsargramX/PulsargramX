@@ -342,7 +342,9 @@ public class ChatListPreviewTest {
     check(ChatListPreview.getSenderName(tdlib, first, 0).equals(Lang.getString(R.string.FromAnonymous)), "Anonymous compact sender");
     first.isOutgoing = true;
     check(ChatListPreview.getSenderName(tdlib, first, 1).equals(Lang.getString(R.string.FromYouAnonymous)), "Anonymous outgoing sender");
-    first.isOutgoing = false; first.senderId = new TdApi.MessageSenderUser(5);
+    first.isOutgoing = false; first.chatId = 5; first.senderId = new TdApi.MessageSenderUser(5);
+    check(ChatListPreview.getSenderName(tdlib, first, 0).equals("First"), "Private chat author is not anonymous");
+    first.chatId = -10;
     Text prefix = ChatListPreview.buildPrefix("Sender", 300, 0, false, true);
     check(prefix.width == 120 && prefix.suffix.equals(": "), "Compact sender is capped and separated from caption");
     check(ChatListPreview.buildPrefix("Draft", 300, 0, true, false).suffix == null, "Empty draft has no colon");

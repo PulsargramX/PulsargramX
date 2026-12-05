@@ -595,8 +595,9 @@ public final class TGCommentButton implements FactorAnimator.Target, TextColorSe
       }
       int newHeight = context.getHeight();
       if (newHeight != oldHeight) {
+        // buildBubble and rebuildContent already reported the new height to the manager.
+        // Reporting it again compensates the scroll twice and makes the chat jump.
         context.onBubbleHasChanged();
-        context.manager().onMessageHeightChanged(context.getChatId(), context.getId(), oldHeight, newHeight);
         context.requestLayout();
       }
     } else {

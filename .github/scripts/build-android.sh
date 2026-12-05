@@ -3,11 +3,11 @@ set -euo pipefail
 
 case "${1:-}" in
   native)
-    task=:app:externalNativeBuildPublicLatestRelease
+    task=:app:externalNativeBuildLatestRelease
     heap=2g
     ;;
   apk)
-    task=:app:assemblePublicLatestRelease
+    task=:app:assembleLatestRelease
     heap=4g
     ;;
   *)
@@ -77,4 +77,4 @@ echo "Building $task with a $heap heap and two native jobs"
 # native linker from sharing memory with application compilation and R8.
 ./gradlew "$task" --no-daemon --no-parallel --max-workers=1 --console=plain --stacktrace \
   "-Dorg.gradle.jvmargs=-Xmx$heap -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
-  -Pkotlin.compiler.execution.strategy=in-process -Ptgx.nativeJobs=2 -Pclient.edition=public -Pabi=arm64
+  -Pkotlin.compiler.execution.strategy=in-process -Ptgx.nativeJobs=2 -Pabi=arm64

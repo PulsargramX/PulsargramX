@@ -39,7 +39,7 @@ jobs:
     
     env:
       TERM: xterm
-      PUBLIC_FORBIDDEN_PATTERNS: ${{ secrets.PUBLIC_FORBIDDEN_PATTERNS }}
+      RELEASE_DENYLIST: ${{ secrets.RELEASE_DENYLIST }}
       # Force Node.js 24 for all actions to avoid deprecation warnings
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     
@@ -58,15 +58,15 @@ jobs:
           fetch-depth: 1
           lfs: false
 
-      - name: Verify public source
+      - name: Check sources against the release denylist
         run: |
-          if [ -z "$PUBLIC_FORBIDDEN_PATTERNS" ]; then
-            echo "Set PUBLIC_FORBIDDEN_PATTERNS before building the public app" >&2
+          if [ -z "$RELEASE_DENYLIST" ]; then
+            echo "Set RELEASE_DENYLIST before building releases" >&2
             exit 1
           fi
-          python3 scripts/verify-public.py --source
+          python3 scripts/scan-denylist.py --source
 
-      - name: Check public build secrets
+      - name: Check build secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -119,11 +119,9 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - name: Check public policies and release helpers
+      - name: Check release helpers
         run: |
-          python3 -m unittest scripts.tests.public_variant_test \
-            scripts.tests.verify_release_test scripts.tests.build_helper_test \
-            scripts.tests.public_secrets_test
+          python3 -m unittest scripts.tests.verify_release_test
           python3 .github/scripts/test_upload_to_telegram.py
 
       - name: Install Android build tools
@@ -187,8 +185,7 @@ jobs:
           keystore.file=${{ github.workspace }}/keystore.properties
           app.id=com.pulsargram.x
           app.name=Pulsargram X
-          app.public.sources_url=https://github.com/${{ github.repository }}
-          app.public.keystore_file=${{ github.workspace }}/keystore.properties
+          app.sources_url=https://github.com/${{ github.repository }}
           app.download_url=https://github.com/${{ github.repository }}
           telegram.api_id=$TELEGRAM_API_ID
           telegram.api_hash=$TELEGRAM_API_HASH
@@ -197,26 +194,35 @@ jobs:
           EOF
           echo "✅ local.properties created successfully"
       
-      - name: Configure public Firebase app
+      - name: Configure Firebase
         env:
           FIREBASE_CONFIG_BASE64: ${{ secrets.FIREBASE_CONFIG_BASE64 }}
         run: |
           if [ -z "$FIREBASE_CONFIG_BASE64" ]; then
-            echo "Set FIREBASE_CONFIG_BASE64 to the public app's google-services.json" >&2
+            echo "Set FIREBASE_CONFIG_BASE64 to the app's google-services.json" >&2
             exit 1
           fi
           umask 077
-          mkdir -p app/src/public
-          printf '%s' "$FIREBASE_CONFIG_BASE64" | base64 -d > app/src/public/google-services.json
+          printf '%s' "$FIREBASE_CONFIG_BASE64" | base64 -d > app/google-services.json
           python3 - <<'PY'
-          from pathlib import Path
-          import sys
-          sys.path.insert(0, 'scripts')
-          from public_secrets import firebase_value
+          import json
           try:
-              firebase_value(Path('app/src/public/google-services.json'))
-          except (ValueError, OSError):
-              raise SystemExit('Invalid Firebase configuration for public app com.pulsargram.x')
+              configuration = json.load(open('app/google-services.json', encoding='utf-8'))
+              packages = [((client.get('client_info') or {}).get('android_client_info') or {})
+                          .get('package_name') for client in configuration['client']]
+              valid = 'com.pulsargram.x' in packages and configuration['project_info']['project_id']
+          except (OSError, ValueError, KeyError, TypeError):
+              valid = False
+          if not valid:
+              raise SystemExit('Invalid Firebase configuration for com.pulsargram.x')
+          PY
+          python3 - <<'PY'
+          import os
+          data = open('app/google-services.json', 'rb').read().lower()
+          patterns = [line.strip().lower().encode()
+                      for line in os.environ.get('RELEASE_DENYLIST', '').splitlines() if line.strip()]
+          if any(pattern in data for pattern in patterns):
+              raise SystemExit('Firebase configuration contains denylisted text')
           PY
 
       # Release the native build's JVM before Java/Kotlin compilation and R8.
@@ -229,7 +235,7 @@ jobs:
       - name: Find APK
         id: find_apk
         run: |
-          mapfile -t apks < <(find app/build/outputs/apk/publicLatest/release -name '*.apk' -type f)
+          mapfile -t apks < <(find app/build/outputs/apk/latest/release -name '*.apk' -type f)
           if [ "${#apks[@]}" -ne 1 ]; then
             echo "Expected exactly one arm64 release APK" >&2
             exit 1
@@ -255,7 +261,7 @@ jobs:
           build_tools=$(./scripts/read-property.sh version.properties version.build_tools)
           python3 scripts/verify-release.py "$APK_PATH" \
             --build-tools "/usr/local/lib/android/sdk/build-tools/$build_tools" \
-            --edition public --expected-package com.pulsargram.x \
+            --expected-package com.pulsargram.x --expected-name "Pulsargram X" \
             --expected-certificate "$certificate"
       
       - name: Upload APK artifact
@@ -268,7 +274,7 @@ jobs:
       - name: Compress release mapping
         if: matrix.build_type == 'Release'
         run: |
-          gzip -9 -c app/build/outputs/mapping/publicLatestRelease/mapping.txt \
+          gzip -9 -c app/build/outputs/mapping/latestRelease/mapping.txt \
             > mapping-${{ matrix.flavor }}-${{ matrix.build_type }}.txt.gz
 
       - name: Upload mapping file

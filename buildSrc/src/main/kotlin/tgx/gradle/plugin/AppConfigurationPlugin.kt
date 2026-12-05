@@ -38,7 +38,6 @@ open class AppConfigurationPlugin : Plugin<Project> {
     val ext = project.extensions.create<AppConfigurationExtension>("tgxConfig")
 
     ext.config.set(project.providers.of(AppConfigurationSource::class) {
-      parameters.edition.set(project.providers.gradleProperty("client.edition").orElse("public"))
       parameters.version.set(
         project.isolated.rootProject.projectDirectory.file("version.properties")
       )

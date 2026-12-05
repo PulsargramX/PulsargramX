@@ -111,26 +111,35 @@ class PrivateChatTopicsSourceTest(unittest.TestCase):
         self.assertIn("new TdApi.MessageTopicThread(messageThreadId)", route_method)
 
     def test_private_bot_topic_capability_only_enables_create_and_delete(self) -> None:
+        actions = read("app/src/main/java/org/thunderdog/challegram/ui/ForumTopicActions.java")
+        create = java_method(actions, "public static boolean canCreateTopics (")
+        delete = java_method(actions, "public static boolean canDeleteTopic (")
+        manage = java_method(actions, "public static boolean canManageTopics (")
+        edit = java_method(actions, "public static boolean canEditTopic (")
+        options = java_method(actions, "public static void showTopicOptions (")
+
+        self.assertIn("botAllowsUserTopics(tdlib, chat)", create)
+        self.assertIn("botAllowsUserTopics(tdlib, chat)", delete)
+        self.assertIn("topic.info.isGeneral", delete)
+        self.assertNotIn("allowsUsersToCreateTopics", manage)
+        self.assertIn("tdlib.isPrivateChatWithTopics(chat)", manage)
+        self.assertIn("!tdlib.isPrivateChatWithTopics(chat)", edit)
+        self.assertIn("if (canDeleteTopic(tdlib, chat, topic))", options)
+
         controller = read(
             "app/src/main/java/org/thunderdog/challegram/ui/ForumTopicsController.java"
         )
-        create = java_method(controller, "private boolean canCreateTopics ()")
-        delete = java_method(controller, "private boolean canDeleteTopics ()")
-        manage = java_method(controller, "private boolean canManageTopics ()")
-        options = java_method(controller, "private void showTopicOptions (")
+        self.assertIn("ForumTopicActions.showTopicOptions(this, chat, topic,", controller)
+        self.assertIn("ForumTopicActions.canCreateTopics(tdlib, chat)", controller)
 
-        self.assertIn("canCreateOrDeletePrivateTopics()", create)
-        self.assertIn("canCreateOrDeletePrivateTopics()", delete)
-        self.assertIn("canManageTopics()", delete)
-        self.assertNotIn("allowsUsersToCreateTopics", manage)
-        self.assertIn("return false;", manage)
-        self.assertIn("boolean canDelete = canDeleteTopics();", options)
-        self.assertIn("if (canDelete && !topic.info.isGeneral)", options)
-
-    def test_private_topic_chat_opens_topic_list_without_view_as_topics(self) -> None:
+    def test_private_topic_chat_opens_with_topic_tabs(self) -> None:
         ui = read("app/src/main/java/org/thunderdog/challegram/telegram/TdlibUi.java")
-        self.assertIn("boolean privateChatWithTopics = tdlib.isPrivateChatWithTopics(chat);", ui)
-        self.assertIn("(privateChatWithTopics || chat.viewAsTopics ||", ui)
+        tdlib = read("app/src/main/java/org/thunderdog/challegram/telegram/Tdlib.java")
+        self.assertIn("hasForumTabs(chat.id) || isPrivateChatWithTopics(chat)",
+                      java_method(tdlib, "public boolean hasTopicTabs ("))
+        self.assertIn("((chat.viewAsTopics && !tdlib.hasTopicTabs(chat)) ||", ui)
+        self.assertIn("final boolean openForumTabs = tdlib.hasTopicTabs(chat)", ui)
+        # The list remains for picking the topic of a quoted reply.
         self.assertIn("new ForumTopicsController", ui)
 
     def test_topic_scope_is_preserved_for_history_intents_and_sends(self) -> None:

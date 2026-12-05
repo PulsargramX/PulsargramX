@@ -242,7 +242,10 @@ public class KeyboardFrameLayout extends FrameLayoutFix implements ViewTreeObser
   }
 
   private int getKeyboardHeight () {
-    return Keyboard.getSize() + extraBottomInset;
+    // The panel stays above the keyboard while its search field types, so it keeps a few rows,
+    // shrinking and growing together with the keyboard.
+    int keyboardHeight = contentView.emojiLayout.getSearchPanelHeight(Keyboard.getSize(), extraBottomInset - extraBottomInsetWithoutIme);
+    return keyboardHeight + extraBottomInset;
   }
 
   private void addContentViewToParent () {

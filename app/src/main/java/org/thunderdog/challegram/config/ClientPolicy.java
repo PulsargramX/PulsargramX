@@ -2,7 +2,7 @@ package org.thunderdog.challegram.config;
 
 import org.drinkless.tdlib.TdApi;
 
-/** The public client's content policy. Personal implementations are local source inputs. */
+/** Central rules for protected, self-destructing and sponsored content. */
 public final class ClientPolicy {
   private ClientPolicy () { }
 

@@ -6,7 +6,6 @@ import PullRequest
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ValueSource
 import org.gradle.api.provider.ValueSourceParameters
-import org.gradle.api.provider.Property
 import tgx.gradle.fatal
 import tgx.gradle.getIntOrThrow
 import tgx.gradle.getOrThrow
@@ -22,7 +21,6 @@ private fun getOrDefault(properties: Properties, key: String, defaults: Properti
 
 abstract class AppConfigurationSource : ValueSource<ApplicationConfig, AppConfigurationSource.Params> {
   interface Params : ValueSourceParameters {
-    val edition: Property<String>
     val version: RegularFileProperty
     val properties: RegularFileProperty
     val defaults: RegularFileProperty
@@ -33,19 +31,13 @@ abstract class AppConfigurationSource : ValueSource<ApplicationConfig, AppConfig
     val properties = loadProperties(parameters.properties.get().asFile)
     val defaults = loadProperties(parameters.defaults.get().asFile)
 
-    val personal = parameters.edition.get() == "personal"
-
-    val keystoreFilePath = properties.getProperty(
-      if (personal) "keystore.file" else "app.public.keystore_file", ""
-    ).takeIf {
+    val keystoreFilePath = properties.getProperty("keystore.file", "").takeIf {
       it.isNotEmpty() &&
       !(properties.getProperty("app.disable_signing")?.toBoolean() ?: false)
     }
 
-    val applicationName = if (personal) getOrDefault(properties, "app.name", defaults)
-      else "Pulsargram X"
-    val applicationId = if (personal) getOrDefault(properties, "app.id", defaults)
-      else "com.pulsargram.x"
+    val applicationName = getOrDefault(properties, "app.name", defaults)
+    val applicationId = getOrDefault(properties, "app.id", defaults)
     val isExampleBuild = applicationId.matches(Regex(
       "^(?:com|org)\\.example(?:\\.[a-z]+)+$"
     ))
@@ -115,7 +107,7 @@ abstract class AppConfigurationSource : ValueSource<ApplicationConfig, AppConfig
       extension =
         applicationExtension,
       sourceCodeUrl =
-        properties.getProperty(if (personal) "app.sources_url" else "app.public.sources_url", ""),
+        properties.getProperty("app.sources_url", ""),
       isExperimentalBuild =
         isExperimentalBuild,
       isHuaweiBuild =
@@ -135,8 +127,7 @@ abstract class AppConfigurationSource : ValueSource<ApplicationConfig, AppConfig
           keystoreFilePath != null
         },
       appDownloadUrl =
-        if (personal) getOrDefault(properties, "app.download_url", defaults)
-        else properties.getProperty("app.public.sources_url", ""),
+        getOrDefault(properties, "app.download_url", defaults),
       googlePlayUrl =
         properties.getProperty("app.google_download_url", null),
       galaxyStoreUrl =
@@ -150,7 +141,7 @@ abstract class AppConfigurationSource : ValueSource<ApplicationConfig, AppConfig
           PullRequest(it.toLong(), properties)
         }.sortedBy { it.id },
       outputFileNamePrefix =
-        (if (personal) properties.getProperty("app.file", null) else "Pulsargram-X") ?:
+        properties.getProperty("app.file", null) ?:
         applicationName.replace(" ", "-").replace("#", ""),
       keystorePropertiesPath =
         keystoreFilePath,

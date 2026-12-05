@@ -34,7 +34,8 @@ class MessageGroupingBehaviorTest(unittest.TestCase):
             "public TGMessage getMessage (int index)", "public TGMessage getItem (int index)",
             "public int getMessageCount ()", "public void replaceItem (",
             "public int indexOfMessageContainer (long messageId)",
-            "public boolean addMessageImpl (",
+            "public boolean addMessageImpl (", "public TGMessage removeItem (int index)",
+            "public void moveItem (int fromIndex, int toIndex)",
         ))
         # The baseline has no refresh helper; its real send callbacks must still run and fail.
         if "public void updateMessageMerging (" in adapter:
@@ -138,7 +139,8 @@ public class MessageGroupingTest {
     boolean isSponsoredMessage() { return false; }
     boolean needHideEventDate() { return false; }
     boolean headerDisabled() { return false; }
-    boolean mergeDisabled() { return false; }
+    boolean noMerge;
+    boolean mergeDisabled() { return noMerge; }
     boolean forceForwardOrImportInfo() { return false; }
     boolean isOutgoingBubble() { return bubbles && msg.isOutgoing; }
     boolean isOutgoing() { return msg.isOutgoing; }
@@ -164,6 +166,9 @@ public class MessageGroupingTest {
     void setNeedExtraPresponsoredPadding(boolean value) {}
     void updateShowBadge() {}
     void updateBadgeText() {}
+    boolean showTopicSeparator;
+    boolean needTopicSeparator(TGMessage top) { return false; }
+    void setShowTopicSeparator(boolean value) { showTopicSeparator = value; }
     void setDate(String value) {}
     void setMergeBottom(boolean value) {}
     void buildBubble(boolean force) {}
@@ -191,6 +196,7 @@ public class MessageGroupingTest {
     ArrayList<TGMessage> items = new ArrayList<>();
     Set<Integer> notified = new HashSet<>();
     boolean hasUnreadSeparator() { return false; }
+    boolean hasMessageContainer(long messageId) { return false; }
     TGMessage getBottomMessage() { return getMessage(0); }
     void notifyItemInserted(int index) { notifyItemChanged(index); }
     void notifyItemChanged(int index) {
@@ -201,6 +207,10 @@ public class MessageGroupingTest {
     void notifyItemRangeChanged(int first, int count) {
       for (int i = first; i < first + count; i++) notifyItemChanged(i);
     }
+    void notifyItemRemoved(int index) {}
+    void notifyItemMoved(int from, int to) {}
+    void notifyItemRangeInserted(int first, int count) {}
+    int getItemCount() { return items.size(); }
     ADAPTER_METHODS
   }
   static class ThreadInfo {
@@ -430,6 +440,48 @@ public class MessageGroupingTest {
     matchesReopened(manager.adapter);
     manager.updateMessageSendSucceeded(message(20, 102, 1, false), 999);
     check(manager.adapter.notified.isEmpty(), "Ignore completions outside loaded history");
+
+    // Removing a message between two from the same sender joins them, and the
+    // older one must be redrawn without its tail.
+    manager = history(100, 101, 102);
+    manager.adapter.getItem(1).msg.senderId = new TdApi.MessageSenderUser(2);
+    reopen(manager.adapter);
+    older = manager.adapter.getItem(2);
+    manager.adapter.removeItem(1);
+    check(!manager.adapter.getItem(0).hasHeader() && !older.drawnTail,
+      "Deleting a separating message joins its neighbors without reopening the chat");
+    matchesReopened(manager.adapter);
+    manager.adapter.removeItem(0);
+    check(older.drawnTail, "The remaining message regains its tail");
+    matchesReopened(manager.adapter);
+    manager = history(100, 101, 102);
+    manager.adapter.removeItem(2);
+    matchesReopened(manager.adapter);
+
+    // A bot's streamed draft never merges. When the final message arrives, the
+    // draft moves below it and is then removed; the reply must join earlier ones.
+    manager = history(100, 101);
+    TGMessage draft = manager.adapter.getItem(0);
+    draft.noMerge = true;
+    reopen(manager.adapter);
+    older = manager.adapter.getItem(1);
+    TGMessage reply = new TGMessage(message(3, 102, 1, false));
+    manager.adapter.addMessageImpl(reply, false, true);
+    matchesReopened(manager.adapter);
+    manager.adapter.moveItem(1, 0);
+    check(manager.adapter.getItem(0) == draft && !reply.hasHeader() && !older.drawnTail,
+      "The final reply joins the earlier messages when the draft moves below it");
+    matchesReopened(manager.adapter);
+    manager.adapter.removeItem(0);
+    check(reply.drawnTail && !older.drawnTail, "Removing the draft keeps the reply joined");
+    matchesReopened(manager.adapter);
+    manager = history(100, 101, 102, 103);
+    manager.adapter.getItem(3).noMerge = true;
+    reopen(manager.adapter);
+    manager.adapter.moveItem(3, 1);
+    matchesReopened(manager.adapter);
+    manager.adapter.moveItem(0, 3);
+    matchesReopened(manager.adapter);
   }
 }
 '''
