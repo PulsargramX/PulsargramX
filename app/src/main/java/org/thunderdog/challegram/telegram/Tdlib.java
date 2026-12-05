@@ -768,6 +768,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   private static final String JOB_ID_VERIFICATION = "verification";
   private static final String JOB_ID_RECAPTCHA = "recaptcha";
   private static final String JOB_ID_JOB = "job";
+  private static final String JOB_ID_FILE = "file";
 
   private static final int REFERENCE_TYPE_UI = 0;
   private static final int REFERENCE_TYPE_JOB = 1;
@@ -779,6 +780,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   private static final int REFERENCE_TYPE_MESSAGE = 8;
   private static final int REFERENCE_TYPE_TASK = 9;
   private static final int REFERENCE_TYPE_TASK_EXECUTION = 10;
+  private static final int REFERENCE_TYPE_FILE = 11;
 
   public void changeLocationReferenceCount (int deltaCount) {
     if (deltaCount > 0) {
@@ -806,6 +808,14 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   public void decrementUiReferenceCount () {
     decrementReferenceCount(REFERENCE_TYPE_UI, JOB_ID_UI);
+  }
+
+  public void incrementFileReferenceCount () {
+    incrementReferenceCount(REFERENCE_TYPE_FILE, JOB_ID_FILE);
+  }
+
+  public void decrementFileReferenceCount () {
+    decrementReferenceCount(REFERENCE_TYPE_FILE, JOB_ID_FILE);
   }
 
   void incrementNotificationReferenceCount () {
@@ -1319,6 +1329,11 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
               schedulePause();
             }
             prevLatch.countDown();
+          }
+          // Outside of clientLock, which the manager of files takes under its own lock
+          files().onInstanceClosed();
+          if (Config.REUSE_NOTIFICATION_ICONS) {
+            context().notificationIcons().releaseInstance(accountId);
           }
 
           if (eraseActor != null) {
@@ -10224,25 +10239,17 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
     files().onFileUpdate(update);
 
+    GifBridge.instance().onUpdateFile(this, update);
+
     if (update.file.local.isDownloadingActive || update.file.remote.isUploadingActive) {
       files().onFileProgress(update);
-
-      if (!ImageLoader.instance().onProgress(this, update.file)) {
-        if (!GifBridge.instance().onProgress(this, update.file, TD.getFileProgress(update.file))) {
-          // Nothing?
-        }
-      }
-
+      ImageLoader.instance().onProgress(this, update.file);
       return;
     }
 
     if (TD.isFileLoaded(update.file)) {
       files().onFileLoaded(update);
-      if (!ImageLoader.instance().onLoad(this, update.file)) {
-        if (!GifBridge.instance().onLoad(this, update.file)) {
-          // Nothing?
-        }
-      }
+      ImageLoader.instance().onLoad(this, update.file);
     } else {
       files().onFileUpdated(update);
     }

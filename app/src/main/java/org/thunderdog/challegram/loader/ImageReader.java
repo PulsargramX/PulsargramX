@@ -891,8 +891,9 @@ public class ImageReader {
       int scaledHeight = Math.max(1, (int) (height * ratio));
       resized = Bitmap.createScaledBitmap(bitmap, scaledWidth, scaledHeight, true);
       if (resized != null) {
-        if (allowRecycle && !bitmap.isRecycled()) {
-          bitmap.recycle();
+        // Android may give the same bitmap when the size doesn't change
+        if (allowRecycle && resized != bitmap) {
+          U.recycle(bitmap);
         }
         if (pin) {
           N.pinBitmapIfNeeded(resized);
@@ -901,7 +902,9 @@ public class ImageReader {
     } catch (Throwable t) {
       Log.w("Cannot resize bitmap", t);
       if (!returnOriginal) {
-        if (resized != null) { try { resized.recycle(); } catch (Throwable ignored) { } }
+        if (resized != bitmap) {
+          U.recycle(resized);
+        }
         throw t;
       }
     }

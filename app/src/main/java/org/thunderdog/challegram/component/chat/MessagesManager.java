@@ -720,7 +720,7 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
       }
       tdlib.closeChat(chatId, context, true);
     }
-    loader.reuse();
+    loader.destroy();
     resetSponsoredContext();
     messageViewer = null;
     adapter.clear(true);
@@ -3050,9 +3050,13 @@ public class MessagesManager implements Client.ResultHandler, MessagesSearchMana
         if (view != null && view.getParent() != null) {
           scrollOffsetInPixels = calculateOffsetInPixels(view, message.getExtraPadding());
         }
-        // Don't clear scroll position when at bottom - keep it so we can restore to bottom on re-entry.
-        // The readFully flag is still saved in SavedMessageId to indicate user was at the end.
-        if (isBottomSponsored) {
+        final View bottomView = manager.findViewByPosition(isBottomSponsored ? 1 : 0);
+        final boolean isAtEnd = bottomView != null && bottomView.getParent() != null &&
+          calculateOffsetInPixels(bottomView, 0) >= 0 && !loader.canLoadBottom();
+        if (isAtEnd && !hasReturnMessage()) {
+          scrollMessageId = scrollMessageChatId = scrollOffsetInPixels = 0;
+          scrollMessageOtherIds = null;
+        } else if (isBottomSponsored) {
           if (message.isSponsoredMessage()) {
             // the bottom VISIBLE message is sponsored - no need to save that data
             scrollMessageId = scrollMessageChatId = scrollOffsetInPixels = 0;

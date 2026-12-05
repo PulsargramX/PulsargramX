@@ -2237,6 +2237,7 @@ public class Text implements Runnable, Emoji.CountLimiter, CounterTextPart, List
       boolean done = false;
       int lastCodePoint = 0;
       float lastCodePointWidth = -1;
+      boolean splitGroup = false;
 
       for (currentEnd = start; currentEnd < end && !done; ) {
         int codePoint = in.codePointAt(currentEnd);
@@ -2246,7 +2247,7 @@ public class Text implements Runnable, Emoji.CountLimiter, CounterTextPart, List
           break;
         }
 
-        if (currentEnd + charCount < end && !isSplitterCodePoint(codePoint, true)) {
+        if (!splitGroup && currentEnd + charCount < end && !isSplitterCodePoint(codePoint, true)) {
           boolean lookupSplitters = true; // Character.getType(codePoint) != Character.START_PUNCTUATION;
 
           int codePointCount = 0;
@@ -2284,6 +2285,9 @@ public class Text implements Runnable, Emoji.CountLimiter, CounterTextPart, List
             availWidth = maxWidth - wrapStartX;
             done = true;
             // charWidth = 0; // FIXME?
+          } else if (currentEnd == start && charCount > Character.charCount(codePoint)) {
+            splitGroup = true;
+            continue;
           } else {
             break;
           }
@@ -2664,7 +2668,7 @@ public class Text implements Runnable, Emoji.CountLimiter, CounterTextPart, List
   ) {
     // A word of a right-to-left paragraph may come in parts of different runs, e.g. "@" and "name",
     // and a line breaks between them only where UAX #14 allows
-    if (out.isEmpty()) {
+    if (out.isEmpty() || start == 0) {
       return false;
     }
     TextPart previous = out.get(out.size() - 1);

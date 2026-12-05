@@ -1343,6 +1343,10 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
     if (search != null) {
       search.performDestroy();
     }
+    if (emojiHeaderView != null) {
+      emojiHeaderView.destroy();
+    }
+    Views.destroyRecyclerView(mediaSectionsView);
   }
 
   public void invalidateAll () {

@@ -210,32 +210,20 @@ val patchOpusTask = tasks.register<PatchOpusTask>(
   outputDir.set(layout.buildDirectory.dir(
     "generated/tgx/opus"
   ))
+  modelCacheDir.set(gradle.gradleUserHomeDir.resolve("caches/tgx/opus"))
   dependsOn(validateGitSetupTask)
 }
 
-val patchFfmpegTask = tasks.register<PatchFfmpegTask>(
-  "patchFfmpeg"
+val generateOpusDnnWeightsTask = tasks.register<GenerateOpusDnnWeightsTask>(
+  "generateOpusDnnWeights"
 ) {
   group = "Setup"
-  description = "Creates a patched copy of FFmpeg"
-  inputDir.set(layout.projectDirectory.dir(
-    "jni/third_party/ffmpeg"
-  ))
-  inputSources.from(inputDir.asFileTree.matching {
-    exclude(".git")
-  })
-  patches.from(layout.projectDirectory.dir("jni/patches/ffmpeg").asFileTree.matching {
-    include("*.patch")
-  })
-  revision.set(providers.of(GitInformationSource::class) {
-    parameters.module = layout.projectDirectory.dir("jni/third_party/ffmpeg")
-  }.map {
-    it.commitHashLong
-  })
+  description = "Generates the weights of DRED and deep PLC of opus for calls"
+  msys2Dir.set(msys2Directory(config.msys2Dir))
+  opusDir.set(patchOpusTask.flatMap { it.outputDir })
   outputDir.set(layout.buildDirectory.dir(
-    "generated/tgx/ffmpeg-source"
+    "generated/tgx/opus-dnn-weights"
   ))
-  dependsOn(validateGitSetupTask)
 }
 
 val buildLibvpxTasks = Sdk.VARIANTS.values.filter {
@@ -321,8 +309,6 @@ val buildTlottieTasks = Sdk.VARIANTS.values.filter {
       val isProtected = sdkVariant.usesBranchProtection && abiFilter == "arm64-v8a" &&
         !hostTag.get().startsWith("windows")
       branchProtection.set(isProtected)
-      // Optimizations guided by the profile of drawing on a device of the ABI, see
-      // generateTlottieProfile
       val profileName = if (isProtected) "$abiFilter-protected" else abiFilter
       val profileFile = layout.projectDirectory.file("jni/tlottie/${profileName}.profdata")
       if (profileFile.asFile.exists()) {
@@ -348,42 +334,6 @@ val buildTlottieTask = tasks.register("buildTlottie") {
   dependsOn(buildTlottieTasks.values)
 }
 
-// Profiles of drawing of tlottie, made by hand on a device of the ABI after updates of tlottie or
-// Rust, e.g. ANDROID_SERIAL=<device> ./gradlew ":app:generateTlottieProfile[arm64-v8a]"
-// -Ptlottie.samples=<folder with emoji, sticker and effect>. x86 and x86_64 have no device to make
-// them on. arm64-v8a-protected is that of flavors with branch protection, of an archive that the
-// host of releases built
-val tlottieSamples = providers.gradleProperty("tlottie.samples").map { File(it) }
-val tlottieArchive = providers.gradleProperty("tlottie.archive").map { File(it) }
-val tlottieProfiler = providers.gradleProperty("tlottie.profiler").map { File(it) }
-val tlottieHost = providers.gradleProperty("tlottie.host")
-listOf("arm64-v8a", "arm64-v8a-protected", "armeabi-v7a").filter {
-  it.removeSuffix("-protected") in globalAbiFilters
-}.forEach { name ->
-  val abiFilter = name.removeSuffix("-protected")
-  tasks.register<GenerateTlottieProfileTask>("generateTlottieProfile[$name]") {
-    group = "Setup"
-    description = "Makes the profile of drawing of tlottie for $name on a connected device"
-    profileName.set(name)
-    branchProtection.set(name != abiFilter)
-    archive.fileProvider(tlottieArchive)
-    archiveProfiler.fileProvider(tlottieProfiler)
-    archiveHost.set(tlottieHost)
-    sdkDir.set(File(config.sdkDir))
-    ndkVersion.set(config.build.primaryNdkVersion)
-    hostTag.set(findHostTag())
-    rustDir.set(File(config.rustDir))
-    rustVersion.set(config.build.rustVersion)
-    abi.set(abiFilter)
-    inputDir.set(layout.projectDirectory.dir("jni/third_party/tlottie"))
-    runner.set(layout.projectDirectory.file("jni/tlottie/profile.c"))
-    samples.fileProvider(tlottieSamples)
-    profile.set(layout.projectDirectory.file("jni/tlottie/$name.profdata"))
-    profiles.set(layout.projectDirectory.file("jni/tlottie/profiles.properties"))
-    buildDir.set(layout.buildDirectory.dir("generated/tgx/tlottie-profile/$name"))
-  }
-}
-
 val buildFfmpegTasks = Sdk.VARIANTS.values.filter {
   (it.usesLegacyNdk == useLegacyNdk || config.build.primaryNdkVersion == config.build.legacyNdkVersion)
 }.flatMap { sdkVariant ->
@@ -400,11 +350,12 @@ val buildFfmpegTasks = Sdk.VARIANTS.values.filter {
       ndkVersion.set(android.ndkVersion)
       hostTag.set(findHostTag())
       // Input
-      inputDir.set(patchFfmpegTask.flatMap {
-        it.outputDir
-      })
+      inputDir.set(layout.projectDirectory.dir(
+        "jni/third_party/ffmpeg"
+      ))
       inputSources.from(inputDir.asFileTree.matching {
         exclude(
+          ".git",
           "doc",
           "tests",
           "*.md"
@@ -522,6 +473,8 @@ android {
     buildConfigString("LANGUAGE_PACK", Telegram.LANGUAGE_PACK)
 
     buildConfigString("THEME_FILE_EXTENSION", App.THEME_EXTENSION)
+
+    buildConfigString("OPUS_DNN_WEIGHTS_ASSET", Config.OPUS_DNN_WEIGHTS_ASSET)
 
     // Migrated from abi flavors
 
@@ -931,6 +884,11 @@ android {
           generateEmojiSetsTask, GenerateEmojiSetsTask::kotlinOutputDir
         )
       }
+      if (!sdkVariant.isLegacy) {
+        variant.sources.assets?.addGeneratedSourceDirectory(
+          generateOpusDnnWeightsTask, GenerateOpusDnnWeightsTask::outputDir
+        )
+      }
 
       if (useLegacyPackaging) {
         variant.packaging.dex.useLegacyPackaging = true
@@ -1190,8 +1148,13 @@ dependencies {
     libs.androidx.exifinterface.legacy,
     libs.androidx.exifinterface.latest
   )
-  implementation(libs.androidx.biometric)
   sinceLollipopImplementation(libs.androidx.webkit)
+  flavorImplementation(
+    libs.androidx.biometric.legacy,
+    libs.androidx.biometric.legacy,
+    libs.androidx.biometric.legacy,
+    libs.androidx.biometric.latest
+  )
   Sdk.VARIANTS.values
     .filter {
       "sinceMarshmallowPreQ" in findExtraFolders(it)

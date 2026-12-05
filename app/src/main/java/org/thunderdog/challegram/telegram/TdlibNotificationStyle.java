@@ -1041,6 +1041,7 @@ public class TdlibNotificationStyle implements TdlibNotificationStyleDelegate, F
                       }
                       case TdApi.Error.CONSTRUCTOR: {
                         Log.e("Cannot generate sticker preview (2): %s, path: %s", TD.toErrorString(downloadedFile), file.file.local.path);
+                        latch.countDown();
                         break;
                       }
                     }
@@ -1049,6 +1050,7 @@ public class TdlibNotificationStyle implements TdlibNotificationStyleDelegate, F
                 }
                 case TdApi.Error.CONSTRUCTOR: {
                   Log.e("Cannot generate sticker preview: %s, path: %s", TD.toErrorString(result), file.file.local.path);
+                  latch.countDown();
                   break;
                 }
               }

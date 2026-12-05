@@ -716,7 +716,7 @@ public class NavigationController implements Future<View>, ThemeChangeListener, 
     preventLayout();
     boolean forceRtl = false;
 
-    if (predictiveGestureMode != PredictiveGesture.NONE) {
+    if (predictiveGestureMode != PredictiveGesture.NONE && direction != TRANSLATION_VERTICAL) {
       if (Settings.instance().needReduceMotion()) {
         direction = TRANSLATION_FADE;
       } else if (direction == TRANSLATION_HORIZONTAL) {
