@@ -5579,9 +5579,10 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   }
 
   private int bottomInnerMargin;
+  private int mediaKeyboardOverlap;
 
-  public int getBottomInnerMargin () {
-    return bottomInnerMargin;
+  int getMediaKeyboardOverlap () {
+    return mode == MODE_GALLERY ? mediaKeyboardOverlap : 0;
   }
 
   private int topOffset;
@@ -5637,6 +5638,8 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     int bottomInset = insets.bottom;
     boolean changed = this.bottomInnerMargin != bottomInset;
     this.bottomInnerMargin = bottomInset;
+    // The popup already excludes the portion of the keyboard applied as a margin.
+    mediaKeyboardOverlap = Math.max(0, bottomInset - Math.max(legacyInsets.bottom, insetsWithoutIme.bottom));
     if (useEdgeToEdge() || (mode == MODE_GALLERY && isFromCamera)) {
       int controlsMargin = useEdgeToEdge() || bottomInset <= Screen.getNavigationBarHeight() ? bottomInset : 0;
       setControlsMargin(controlsMargin);

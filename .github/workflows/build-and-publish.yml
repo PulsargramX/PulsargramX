@@ -227,9 +227,11 @@ jobs:
 
       # Release the native build's JVM before Java/Kotlin compilation and R8.
       - name: Build arm64 native libraries
+        timeout-minutes: 70
         run: bash .github/scripts/build-android.sh native
 
       - name: Build ${{ matrix.flavor }} ${{ matrix.build_type }} APK
+        timeout-minutes: 25
         run: bash .github/scripts/build-android.sh apk
       
       - name: Find APK

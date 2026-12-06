@@ -4055,6 +4055,14 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
           bubbleHeight = MathUtils.fromTo(bubbleHeight, reactionsFinalCorrectedHeight, messageReactions.getVisibility());
         }
 
+        if (needBubble && !useCircleBubble()) {
+          // Media can keep its own width even when the metadata needs a wider bubble.
+          int minimumWidth = bubbleTimePartWidthWithoutPadding + getBubbleTimeSidePadding() * 2
+            - getBubblePaddingLeft() - getBubblePaddingRight();
+          int maxWidth = pRealContentMaxWidth + (useForward() ? Screen.dp(11f) : 0);
+          bubbleWidth = Math.max(bubbleWidth, Math.min(minimumWidth, maxWidth));
+        }
+
         this.bubbleTimePartWidth = bubbleTimePartWidth;
       } else {
         this.bubbleTimePartWidth = 0;
@@ -4227,6 +4235,10 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
   private static final float COUNTER_ICON_MARGIN = 3f;
   private static final float COUNTER_ADD_MARGIN = 3f;
 
+  private static int getBubbleTimeSidePadding () {
+    return Screen.dp(11f);
+  }
+
   protected void drawBubbleTimePart (Canvas c, MessageView view) {
     boolean isTransparent = !useBubble() || useCircleBubble();
     boolean isWhite = isTransparent || (drawBubbleTimeOverContent() && !useForward());
@@ -4255,6 +4267,20 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     }
 
     int innerWidth = computeBubbleTimePartWidth(false);
+    int sidePadding = getBubbleTimeSidePadding();
+    String timeText = time;
+    int timeTextWidth = pTimeWidth;
+    if (!isTransparent && timeText != null) {
+      int availableWidth = getActualRightContentEdge() - getActualLeftContentEdge() - sidePadding * 2;
+      if (innerWidth > availableWidth) {
+        // Keep the time at the end visible when a channel signature takes up too much room.
+        TextPaint paint = mTimeBubble();
+        timeText = TextUtils.ellipsize(timeText, paint, Math.max(0, availableWidth - innerWidth + pTimeWidth),
+          TextUtils.TruncateAt.START).toString();
+        timeTextWidth = (int) Math.ceil(U.measureText(timeText, paint));
+        innerWidth += timeTextWidth - pTimeWidth;
+      }
+    }
     int startX;
 
     final boolean isSending = isSending();
@@ -4263,9 +4289,9 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
     boolean reverseOrder;
 
     if ((reverseOrder = Config.MOVE_BUBBLE_TIME_RTL_TO_LEFT && moveBubbleTimePartToLeft())) {
-      startX = getActualLeftContentEdge() + Screen.dp(10f);
+      startX = getActualLeftContentEdge() + sidePadding;
     } else {
-      startX = getAbsolutelyRealRightContentEdge(view, innerWidth + Screen.dp(11f));
+      startX = getAbsolutelyRealRightContentEdge(view, innerWidth + sidePadding);
     }
     int startY = bottomContentEdge - getBubbleTimePartHeight() - getBubbleTimePartOffsetY();
     if (commentButton.isVisible() && commentButton.isInline()) {
@@ -4350,9 +4376,9 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
       startX += isTranslatedCounter.getScaledWidth(Screen.dp(COUNTER_ICON_MARGIN + COUNTER_ADD_MARGIN));
     }
 
-    if (time != null) {
-      c.drawText(time, startX, startY + Screen.dp(15.5f), Paints.colorPaint(mTimeBubble(), textColor));
-      startX += pTimeWidth;
+    if (timeText != null) {
+      c.drawText(timeText, startX, startY + Screen.dp(15.5f), Paints.colorPaint(mTimeBubble(), textColor));
+      startX += timeTextWidth;
     }
 
     if (isOutgoingBubble() || (isSending && getViewCountMode() != VIEW_COUNT_MAIN)) {
