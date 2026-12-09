@@ -109,7 +109,11 @@ class CaptionPositionWiringTest(unittest.TestCase):
         self.assertEqual(strings["CaptionBelow"], "Move Caption Down")
         send = methods("ui/MessagesController.java", "public boolean sendPhotosAndVideosCompressed (")
         self.assertIn("showCaptionAboveMedia && !isSecretChat && !asFiles", send)
-        self.assertEqual(send.count("caption, captionAboveMedia,"), 4)
+        self.assertEqual(send.count("caption, captionAboveMedia,"), 3)
+        self.assertIn("TD.toPhotoContent(tdlib, chatId, file, asFiles, grouped, "
+                      "file.getCaption(true, !disableMarkdown), captionAboveMedia,", send)
+        photo_content = methods("data/TD.java", "public static TdApi.InputMessageContent toPhotoContent (")
+        self.assertEqual(photo_content.count("caption, showCaptionAboveMedia,"), 3)
         attachment = methods("component/attach/MediaLayout.java", "public boolean sendPhotosOrVideos (")
         self.assertIn("showCaptionAboveMedia() && !asFiles", attachment)
         gallery = methods("component/attach/MediaBottomGalleryController.java", "public boolean sendSelectedItems (")
@@ -391,6 +395,9 @@ public class CaptionPositionTest {
     static void setPaddingTop(Control c, int padding) {}
   }
   static class ChatId {static boolean isSecret(long id) {return id == -1;}}
+  static class PhotoPaintHost {
+    void setTopInset(int topInset) {}
+  }
   static class Preview {
     static final int MODE_GALLERY = 1;
     int mode = MODE_GALLERY; boolean profile, allowed = true, above, local = true;
@@ -413,6 +420,7 @@ public class CaptionPositionTest {
     Control captionPositionButton = new Control();
     Control bottomWrap = new Control(), keyboardFrameLayout = new Control(), headerView;
     Control thumbsRecyclerView, bottomSpace, receiverView, checkView, counterView, othersView;
+    PhotoPaintHost paintControlsWrap;
     Object contentView = new Object();
     int topOffset;
     int mediaImeMargin;
