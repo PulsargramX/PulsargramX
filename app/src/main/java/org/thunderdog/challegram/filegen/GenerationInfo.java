@@ -21,6 +21,8 @@ import org.thunderdog.challegram.config.Config;
 
 public abstract class GenerationInfo {
   static final String TYPE_PHOTO = "photo";
+  /** Edited photo rendered as a silent looping video, for photos with animated layers. */
+  static final String TYPE_ANIMATED_PHOTO = "aphoto";
   static final String TYPE_PHOTO_THUMB = "pthumb";
   static final String TYPE_VIDEO_THUMB = "vthumb";
   static final String TYPE_MUSIC_THUMB = "mthumb";

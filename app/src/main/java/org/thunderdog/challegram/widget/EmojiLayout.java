@@ -88,6 +88,9 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
 
     default boolean isEmojiInputEmpty () { return true; }
 
+    /** Whether long-press previews of stickers and GIFs offer to send them. */
+    default boolean allowSendFromPreview () { return true; }
+
     default void onDeleteEmoji () {}
 
     default void onSearchRequested (EmojiLayout layout, boolean areStickers) {}
@@ -686,6 +689,11 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
 
   public boolean sendGif (View view, TdApi.Animation animation) {
     return listener != null && listener.onSendGIF(view, animation);
+  }
+
+  @Override
+  public boolean allowSendFromPreview () {
+    return listener == null || listener.allowSendFromPreview();
   }
 
   public boolean onEmojiHeaderLongClick (View v) {
@@ -1608,6 +1616,11 @@ public class EmojiLayout extends FrameLayoutFix implements ViewPager.OnPageChang
       @Override
       public long getSearchOutputChatId () {
         return findOutputChatId();
+      }
+
+      @Override
+      public boolean allowSendFromPreview () {
+        return EmojiLayout.this.allowSendFromPreview();
       }
 
       @Override

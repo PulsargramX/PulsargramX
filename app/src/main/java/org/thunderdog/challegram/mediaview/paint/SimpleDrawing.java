@@ -30,7 +30,7 @@ import me.vkryl.core.MathUtils;
 import me.vkryl.core.util.Blob;
 import me.vkryl.core.util.LocalVar;
 
-public class SimpleDrawing {
+public class SimpleDrawing implements PaintElement {
   public interface ChangeListener {
     void onDrawingHasChanged (SimpleDrawing drawing, boolean delayed);
   }
@@ -321,6 +321,16 @@ public class SimpleDrawing {
 
   private float getCanvasY (double y) {
     return (float) ((double) canvasHeight * y);
+  }
+
+  @Override
+  public void render (Canvas c, int x, int y, int width, int height) {
+    draw(c, x, y, x + width, y + height);
+  }
+
+  @Override
+  public boolean compareElement (PaintElement other) {
+    return other instanceof SimpleDrawing && compare((SimpleDrawing) other);
   }
 
   public void draw (Canvas c, int viewLeft, int viewTop, int viewRight, int viewBottom) {

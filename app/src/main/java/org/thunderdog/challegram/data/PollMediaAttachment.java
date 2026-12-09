@@ -109,13 +109,13 @@ final class PollMediaAttachment {
       String labelText = null;
       if (media instanceof TdApi.PollMediaLocation) {
         TdApi.Location location = ((TdApi.PollMediaLocation) media).location;
-        preview = MediaPreview.valueOf(owner.tdlib(), location, null, size, Screen.dp(6f));
+        preview = MediaPreview.valueOf(owner.tdlib(), owner.getChatId(), location, null, size, Screen.dp(6f));
         labelText = Lang.getString(R.string.PollMediaLocation) + " · " + String.format(
           Locale.US, "%.5f, %.5f", location.latitude, location.longitude
         );
       } else if (media instanceof TdApi.PollMediaVenue) {
         TdApi.Venue venue = ((TdApi.PollMediaVenue) media).venue;
-        preview = MediaPreview.valueOf(owner.tdlib(), venue, null, size, Screen.dp(6f));
+        preview = MediaPreview.valueOf(owner.tdlib(), owner.getChatId(), venue, null, size, Screen.dp(6f));
         labelText = venue.title + " · " + venue.address;
       } else if (media instanceof TdApi.PollMediaSticker) {
         preview = new MediaPreviewSimple(
@@ -168,10 +168,10 @@ final class PollMediaAttachment {
       preview = new MediaPreviewSimple(owner.tdlib(), size, radius,
         ((TdApi.PollMediaSticker) media).sticker);
     } else if (media instanceof TdApi.PollMediaLocation) {
-      preview = MediaPreview.valueOf(owner.tdlib(), ((TdApi.PollMediaLocation) media).location,
+      preview = MediaPreview.valueOf(owner.tdlib(), owner.getChatId(), ((TdApi.PollMediaLocation) media).location,
         null, size, radius);
     } else if (media instanceof TdApi.PollMediaVenue) {
-      preview = MediaPreview.valueOf(owner.tdlib(), ((TdApi.PollMediaVenue) media).venue,
+      preview = MediaPreview.valueOf(owner.tdlib(), owner.getChatId(), ((TdApi.PollMediaVenue) media).venue,
         null, size, radius);
     } else if (media instanceof TdApi.PollMediaLink) {
       TdApi.PollMediaLink link = (TdApi.PollMediaLink) media;

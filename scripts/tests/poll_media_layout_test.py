@@ -318,6 +318,7 @@ class PollThumbnailHarness {
   static class TGMessagePoll {
     Views currentViews = new Views();
     Object tdlib() {return null;}
+    long getChatId() {return 42;}
     void invalidate() {}
   }
   static class ComplexReceiver {
@@ -335,6 +336,10 @@ class PollThumbnailHarness {
       return new MediaPreview(size, radius);
     }
     static MediaPreview valueOf(Object tdlib, Object media, Object extra, int size, int radius) {
+      return new MediaPreview(size, radius);
+    }
+    static MediaPreview valueOf(Object tdlib, long chatId, Object media, Object extra, int size, int radius) {
+      check(chatId == 42);
       return new MediaPreview(size, radius);
     }
     void requestFiles(ComplexReceiver receiver, boolean invalidate) {receiver.requests++;}

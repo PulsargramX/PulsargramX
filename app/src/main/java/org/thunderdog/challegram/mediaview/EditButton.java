@@ -365,9 +365,11 @@ public class EditButton extends View implements FactorAnimator.Target {
         Drawables.draw(c, this.icon, centerX - iconWidth / 2, centerY - iconHeight / 2, paint);
       }
     }
-    if (secondFactor > 0f) {
+    if (secondFactor > 0f && secondIcon != null) {
       paint.setAlpha((int) ((float) origAlpha * secondFactor));
-      Drawables.draw(c, secondIcon, centerX - iconWidth / 2, centerY - iconHeight / 2, paint);
+      int secondWidth = secondIcon.getMinimumWidth();
+      int secondHeight = secondIcon.getMinimumHeight();
+      Drawables.draw(c, secondIcon, centerX - secondWidth / 2, centerY - secondHeight / 2, paint);
     }
     paint.setAlpha(origAlpha);
 

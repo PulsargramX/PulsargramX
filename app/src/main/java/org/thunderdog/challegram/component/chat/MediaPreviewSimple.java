@@ -18,7 +18,6 @@ import android.view.View;
 import androidx.annotation.Nullable;
 
 import org.drinkless.tdlib.TdApi;
-import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.config.Config;
 import org.thunderdog.challegram.data.FileComponent;
 import org.thunderdog.challegram.data.TD;
@@ -33,17 +32,18 @@ import org.thunderdog.challegram.loader.Receiver;
 import org.thunderdog.challegram.loader.gif.GifFile;
 import org.thunderdog.challegram.loader.gif.GifReceiver;
 import org.thunderdog.challegram.telegram.Tdlib;
+import org.thunderdog.challegram.unsorted.Settings;
 import org.thunderdog.challegram.theme.ColorId;
 import org.thunderdog.challegram.theme.Theme;
 import org.thunderdog.challegram.tool.DrawAlgorithms;
 import org.thunderdog.challegram.tool.Paints;
-import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.tool.TGMimeType;
 import org.thunderdog.challegram.util.DrawableProvider;
 
 import java.io.File;
 
 import me.vkryl.core.ColorUtils;
+import tgx.td.ChatId;
 import tgx.td.Td;
 import tgx.td.data.StickerOutline;
 
@@ -76,11 +76,22 @@ public class MediaPreviewSimple extends MediaPreview {
     // TODO handle animation?
   }
 
-  public MediaPreviewSimple (Tdlib tdlib, int size, int cornerRadius, TdApi.Venue venue, TdApi.Thumbnail thumbnail) {
-    this(tdlib, size, cornerRadius, venue.location, thumbnail);
+  public MediaPreviewSimple (Tdlib tdlib, int size, int cornerRadius, long chatId,
+                             TdApi.Venue venue, TdApi.Thumbnail thumbnail) {
+    this(tdlib, size, cornerRadius, chatId, venue != null ? venue.location : null, thumbnail);
   }
 
-  public MediaPreviewSimple (Tdlib tdlib, int size, int cornerRadius, TdApi.Location location, TdApi.Thumbnail thumbnail) {
+  public static boolean canLoadMapPreview (long chatId) {
+    if (ChatId.isSecret(chatId)) {
+      int mapProviderType = Settings.instance().getMapProviderType(false);
+      return mapProviderType != Settings.MAP_PROVIDER_NONE &&
+        mapProviderType != Settings.MAP_PROVIDER_UNSET;
+    }
+    return true;
+  }
+
+  public MediaPreviewSimple (Tdlib tdlib, int size, int cornerRadius, long chatId,
+                             TdApi.Location location, TdApi.Thumbnail thumbnail) {
     super(size, cornerRadius);
     this.tdlib = tdlib;
     this.iconType = IconType.NONE;
@@ -101,11 +112,13 @@ public class MediaPreviewSimple extends MediaPreview {
       }
     }
 
-    this.targetImage = new ImageFileMap(location.latitude, location.longitude, 16, size, size);
-    this.targetImage.setSize(size);
-    this.targetImage.setScaleType(ImageFile.CENTER_CROP);
-    this.targetImage.setDecodeSquare(true);
-    this.targetImage.setNoBlur();
+    if (location != null && canLoadMapPreview(chatId)) {
+      this.targetImage = new ImageFileMap(location.latitude, location.longitude, 16, size, size);
+      this.targetImage.setSize(size);
+      this.targetImage.setScaleType(ImageFile.CENTER_CROP);
+      this.targetImage.setDecodeSquare(true);
+      this.targetImage.setNoBlur();
+    }
 
     // TODO
     /*if (receiver.needPlaceholder()) {

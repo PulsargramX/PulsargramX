@@ -140,6 +140,7 @@
   <item type="id" name="edit_proxy_username" />
   <item type="id" name="edit_proxy_password" />
   <item type="id" name="edit_proxy_secret" />
+  <item type="id" name="edit_proxy_path" />
 
   <item type="id" name="controller_msgTranslate" />
   <item type="id" name="controller_simplePager" />
@@ -241,6 +242,7 @@
   <item type="id" name="controller_createPoll" />
   <item type="id" name="controller_chatJoinRequests" />
   <item type="id" name="controller_messageSeen" />
+  <item type="id" name="controller_codeLanguage" />
   <item type="id" name="controller_joinDialog" />
   <item type="id" name="controller_giftDialog" />
 
@@ -258,6 +260,7 @@
   <item type="id" name="controller_privacySettings" />
   <item type="id" name="controller_sessions" />
   <item type="id" name="controller_websites" />
+  <item type="id" name="controller_passkeys" />
   <item type="id" name="controller_instantView" />
 
   <item type="id" name="controller_media_gallery" />
@@ -503,6 +506,7 @@
   <item type="id" name="btn_session" />
   <item type="id" name="btn_toggleErrors" />
   <item type="id" name="btn_sortByPing" />
+  <item type="id" name="btn_checkProxiesAutomatically" />
   <item type="id" name="session_time" />
   <item type="id" name="session_icon" />
   <item type="id" name="session_device" />
@@ -652,11 +656,17 @@
   <item type="id" name="btn_cancel" />
   <item type="id" name="btn_clear" />
   <item type="id" name="btn_removeProxy" />
+  <item type="id" name="btn_checkProxy" />
+  <item type="id" name="btn_updateWebView" />
   <item type="id" name="btn_save" />
   <item type="id" name="btn_blockedSenders" />
   <item type="id" name="btn_sessions" />
   <item type="id" name="btn_2fa" />
   <item type="id" name="btn_loginEmail" />
+  <item type="id" name="btn_passkeys" />
+  <item type="id" name="btn_passkey" />
+  <item type="id" name="btn_addPasskey" />
+  <item type="id" name="btn_deletePasskey" />
   <item type="id" name="btn_changeEmail" />
   <item type="id" name="btn_suggestion" />
   <item type="id" name="btn_accountTTL" />
@@ -721,6 +731,7 @@
   <item type="id" name="btn_proxySocks5" />
   <item type="id" name="btn_proxyTelegram" />
   <item type="id" name="btn_proxyHttp" />
+  <item type="id" name="btn_proxyWeb" />
   <item type="id" name="btn_proxyQr" />
   <item type="id" name="btn_showAdvanced" />
   <item type="id" name="btn_fullScreenAlerts" />
@@ -907,6 +918,9 @@
   <item type="id" name="btn_strikethrough" />
   <item type="id" name="btn_underline" />
   <item type="id" name="btn_monospace" />
+  <item type="id" name="btn_codeInline" />
+  <item type="id" name="btn_codeBlock" />
+  <item type="id" name="btn_codeHighlighted" />
   <item type="id" name="btn_link" />
   <item type="id" name="btn_quote" />
   <item type="id" name="btn_inlinePlayPause" />
@@ -1300,6 +1314,7 @@
   <item type="id" name="btn_previous" />
   <item type="id" name="btn_next" />
   <item type="id" name="btn_play" />
+  <item type="id" name="btn_videoDecoder" />
 
   <item type="id" name="btn_changePhoneNumber" />
   <item type="id" name="btn_phone_copy" />
@@ -1486,6 +1501,12 @@
   <item type="id" name="paint_mode_zoom" />
   <item type="id" name="paint_clear" />
   <item type="id" name="paint_undo" />
+  <item type="id" name="paint_layer_edit" />
+  <item type="id" name="paint_layer_fill" />
+  <item type="id" name="paint_layer_duplicate" />
+  <item type="id" name="paint_layer_flip" />
+  <item type="id" name="paint_layer_front" />
+  <item type="id" name="paint_layer_delete" />
 
   <item type="id" name="shadowTop" />
   <item type="id" name="shadowBottom" />
@@ -1580,6 +1601,7 @@
   <item type="id" name="btn_profileMusicPrivacy" />
   <item type="id" name="btn_saveToSavedMessages" />
   <item type="id" name="controller_profile_music_picker" />
+  <item type="id" name="controller_topicPicker" />
   <item type="id" name="btn_profileMusicUndo" />
   <item type="id" name="controller_business" />
   <item type="id" name="controller_businessLocation" />

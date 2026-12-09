@@ -48,6 +48,7 @@ import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.component.attach.CustomItemAnimator;
 import org.thunderdog.challegram.component.chat.MediaPreview;
+import org.thunderdog.challegram.component.inline.CustomResultView;
 import org.thunderdog.challegram.component.user.RemoveHelper;
 import org.thunderdog.challegram.config.ClientPolicy;
 import org.thunderdog.challegram.core.Lang;
@@ -1041,8 +1042,42 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
       position = count - position - 1;
     }
     int headerItemCount = 1;
+    InlineResultCommon item = (InlineResultCommon) tracks.get(position + headerItemCount).getData();
     adapter.removeItem(position + headerItemCount);
-    addDuration(-((TdApi.MessageAudio) track.content).audio.duration);
+    addDuration(-item.getTrackAudio().duration);
+  }
+
+  @Override
+  public void onTrackListItemChanged (
+    Tdlib tdlib,
+    TdApi.Message track,
+    int position,
+    boolean fileChanged
+  ) {
+    InlineResult<?> result = InlineResult.valueOf(context, tdlib, track);
+    if (!(result instanceof InlineResultCommon) || result.getType() != InlineResult.TYPE_AUDIO) {
+      return;
+    }
+    InlineResultCommon common = (InlineResultCommon) result;
+    common.setIsTrack(true);
+    int index = 1 + reversePosition(position);
+    ListItem item = tracks.get(index);
+    InlineResultCommon oldCommon = (InlineResultCommon) item.getData();
+    item.setData(common);
+    addDuration(common.getTrackAudio().duration - oldCommon.getTrackAudio().duration);
+    if (currentItem == oldCommon) {
+      int state = tdlib.context().player().getPlayState(tdlib, track);
+      common.setIsTrackCurrent(true);
+      common.setIsTrackPlaying(state == TGPlayerController.STATE_PLAYING);
+      setItem(common, true);
+    }
+    View view = recyclerView.getLayoutManager().findViewByPosition(index);
+    if (view instanceof CustomResultView) {
+      ((CustomResultView) view).setInlineResult(common);
+      view.invalidate();
+    } else {
+      adapter.notifyItemChanged(index);
+    }
   }
 
   private void moveTrack (int fromPosition, int toPosition, boolean dispatchUpdate) {
@@ -2535,6 +2570,7 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
       StringList strings = new StringList(3);
 
       TdApi.Message message = currentItem.getMessage();
+      boolean canBeSaved = canSaveContent(message);
 
       if (tdlib.isSelfUserId(tdlib.context().player().getProfileMusicUserId(tdlib))) {
         ids.append(R.id.btn_addProfileMusic);
@@ -2547,7 +2583,7 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
         strings.append(R.string.AudioSaveTo);
       }
       TdApi.File file = TD.getFile(message);
-      if (ClientPolicy.canSaveMessage(message.canBeSaved, message.selfDestructType != null) && TD.isFileLoaded(file)) {
+      if (canBeSaved && TD.isFileLoaded(file)) {
         ids.append(R.id.btn_saveFile);
         strings.append(R.string.SaveToMusic);
       }
@@ -2558,8 +2594,10 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
       }
 
       if (message.chatId != 0) {
-        ids.append(R.id.btn_share);
-        strings.append(R.string.Share);
+        if (canBeSaved) {
+          ids.append(R.id.btn_share);
+          strings.append(R.string.Share);
+        }
 
         ids.append(R.id.btn_showInChat);
         strings.append(R.string.ShowInChat);
@@ -2579,6 +2617,10 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
     }
   }
 
+  private static boolean canSaveContent (TdApi.Message message) {
+    return ClientPolicy.canSaveMessage(message.canBeSaved, message.selfDestructType != null);
+  }
+
   @Override
   public void onMoreItemPressed (int id) {
     if (id == R.id.btn_addProfileMusic) {
@@ -2592,9 +2634,12 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
     } else if (id == R.id.btn_share && currentItem.getMessage() instanceof TdlibProfileMusic.Message) {
       tdlib.profileMusic().share(this, ((TdApi.MessageAudio) currentItem.getMessage().content).audio);
     } else if (id == R.id.btn_share) {
-      ShareController c = new ShareController(context, tdlib);
-      c.setArguments(new ShareController.Args(currentItem.getMessage()).setAllowCopyLink(true));
-      c.show();
+      TdApi.Message message = currentItem.getMessage();
+      if (canSaveContent(message)) {
+        ShareController c = new ShareController(context, tdlib);
+        c.setArguments(new ShareController.Args(message).setAllowCopyLink(true));
+        c.show();
+      }
     } else if (id == R.id.btn_showInPlaylist) {
       highlightCurrentItem();
     } else if (id == R.id.btn_reverseOrder) {
@@ -2607,7 +2652,11 @@ public class PlaybackController extends ViewController<Void> implements Menu, Mo
         tdlib.ui().openMessage(this, message, null);
       }
     } else if (id == R.id.btn_saveFile) {
-      TD.DownloadedFile downloadedFile = TD.getDownloadedFile(currentItem.tdlib(), currentItem.getMessage());
+      TdApi.Message message = currentItem.getMessage();
+      if (!canSaveContent(message)) {
+        return;
+      }
+      TD.DownloadedFile downloadedFile = TD.getDownloadedFile(currentItem.tdlib(), message);
       ;
       if (downloadedFile != null) {
         TD.saveFile(context, downloadedFile);

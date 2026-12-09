@@ -167,8 +167,9 @@ class PrivateChatTopicsSourceTest(unittest.TestCase):
         self.assertIn("TD.processSingle(tdlib, chatId, topicId, sendOptions", main)
 
         messages = read("app/src/main/java/org/thunderdog/challegram/ui/MessagesController.java")
-        self.assertIn("sendBotStartMessage(start.getUserId(), chat.id, getMessageTopicId()", messages)
-        self.assertIn("sendBotStartMessage(tdlib.chatUserId(chatId), chat.id, getMessageTopicId()", messages)
+        self.assertIn("sendBotStart(start.getUserId(), start.getArgument());", messages)
+        self.assertIn("sendBotStart(tdlib.chatUserId(chatId), botStartArgument);", messages)
+        self.assertIn("tdlib.sendBotStartMessage(botUserId, chatId, getMessageTopicId(), parameter)", messages)
 
         tdlib = read("app/src/main/java/org/thunderdog/challegram/telegram/Tdlib.java")
         self.assertIn("sendBotStartMessage (long botUserId, long chatId, @Nullable TdApi.MessageTopic topicId", tdlib)

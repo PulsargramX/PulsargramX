@@ -1995,6 +1995,15 @@ public class ShareController extends TelegramViewController<ShareController.Args
   private final LongList selectedChatIds = new LongList(10);
   // Topic selection for forum supergroups and private topic-enabled bot chats.
   private final LongSparseArray<Long> selectedForumTopics = new LongSparseArray<>();
+  private final LongSparseArray<String> selectedForumTopicNames = new LongSparseArray<>();
+  /** Chosen for a chat with a bot: no topic, so the content starts a thread or goes off thread. */
+  private static final long NO_TOPIC = 0;
+
+  /** Whether content shared to the chat starts a new thread with its bot first. */
+  private boolean startsNewBotThread (long chatId) {
+    Long topicId = selectedForumTopics.get(chatId);
+    return topicId != null && topicId == NO_TOPIC && tdlib.startsTopicsWithMessages(tdlib.chat(chatId));
+  }
 
   private boolean isChecked (long chatId) {
     return selectedChats.get(chatId) != null;
@@ -2187,6 +2196,25 @@ public class ShareController extends TelegramViewController<ShareController.Args
       }
       if ((mode == MODE_MESSAGES && messageProperties == null) || showErrorMessage(view, chatId, false)) {
         result = false;
+      } else if (tdlib.hasTopics(chatId) && selectedForumTopics.get(chatId) == null) {
+        List<TdApi.ForumTopic> knownTopics = tdlib.getCachedForumTopics(chatId);
+        if (tdlib.isPrivateChatWithTopics(chatId) && knownTopics != null && knownTopics.isEmpty() &&
+            !tdlib.isLoadingForumTopics(chatId)) {
+          // A bot without threads is shared to like any chat, as in the official app.
+          selectedForumTopics.put(chatId, NO_TOPIC);
+        } else {
+          // The chat only becomes selected once a destination topic is chosen.
+          openTopicPicker(chatId, topic -> {
+            selectedForumTopics.put(chatId, topic != null ? (long) topic.info.forumTopicId : NO_TOPIC);
+            selectedForumTopicNames.put(chatId, topic != null ? topic.info.name :
+              Lang.getString(startsNewBotThread(chatId) ? R.string.BotNewChat : R.string.SendBotNoThread));
+            if (!toggleCheckedImpl(view, chat, after, false)) {
+              selectedForumTopics.remove(chatId);
+              selectedForumTopicNames.remove(chatId);
+            }
+          });
+          return false;
+        }
       }
     }
 
@@ -2194,15 +2222,11 @@ public class ShareController extends TelegramViewController<ShareController.Args
       selectedChats.put(chatId, chat);
       selectedChatIds.append(chatId);
       hasSelectedAnything = true;
-      // Chats with topics require a topic selection before sharing.
-      if (tdlib.hasTopics(chatId)) {
-        showForumTopicPicker(chatId);
-      }
     } else {
       selectedChats.remove(chatId);
       selectedChatIds.remove(chatId);
-      // Clean up topic selection when forum is unselected
       selectedForumTopics.remove(chatId);
+      selectedForumTopicNames.remove(chatId);
     }
     checkAbilityToSend();
     updateHeader();
@@ -2224,7 +2248,9 @@ public class ShareController extends TelegramViewController<ShareController.Args
     if (selectedChats.size() == 0) {
       headerCell.setSubtitle(Lang.lowercase(Lang.getString(R.string.SelectChats)));
     } else if (selectedChats.size() == 1) {
-      headerCell.setSubtitle(selectedChats.valueAt(0).getFullTitle());
+      String topicName = selectedForumTopicNames.get(selectedChats.keyAt(0));
+      String title = selectedChats.valueAt(0).getFullTitle();
+      headerCell.setSubtitle(StringUtils.isEmpty(topicName) ? title : title + " › " + topicName);
     } else {
       final int size = selectedChatIds.size();
       int count = 0;
@@ -2261,64 +2287,25 @@ public class ShareController extends TelegramViewController<ShareController.Args
     return null;
   }
 
-  private void showForumTopicPicker (long chatId) {
-    // Load forum topics and show a picker popup
-    tdlib.client().send(new TdApi.GetForumTopics(chatId, "", 0, false, false, 0, 0, 0, 100), result -> {
-      if (result.getConstructor() == TdApi.ForumTopics.CONSTRUCTOR) {
-        TdApi.ForumTopics topics = (TdApi.ForumTopics) result;
-        runOnUiThreadOptional(() -> {
-          if (topics.topics.length == 0) {
-            if (tdlib.isForum(chatId)) {
-              selectedForumTopics.put(chatId, 1L);
-            } else {
-              selectedForumTopics.remove(chatId);
-            }
-            checkAbilityToSend();
-            return;
-          }
-          // Build options for topic picker
-          String[] titles = new String[topics.topics.length];
-          int[] ids = new int[topics.topics.length];
-          for (int i = 0; i < topics.topics.length; i++) {
-            TdApi.ForumTopic topic = topics.topics[i];
-            titles[i] = topic.info.name;
-            ids[i] = topic.info.forumTopicId;
-          }
-          showOptions(tdlib.chatTitle(chatId), ids, titles, (itemView, id) -> {
-            selectedForumTopics.put(chatId, (long) id);
-            checkAbilityToSend();
-            return true;
-          });
-        });
-      } else {
-        runOnUiThreadOptional(() -> {
-          if (tdlib.isForum(chatId)) {
-            selectedForumTopics.put(chatId, 1L);
-          } else {
-            selectedForumTopics.remove(chatId);
-          }
-          checkAbilityToSend();
-        });
+  private void openTopicPicker (long chatId, TopicPickerController.Delegate delegate) {
+    if (lockedChatIds.has(chatId)) {
+      return;
+    }
+    lockedChatIds.add(chatId);
+    hideSoftwareKeyboard();
+    TopicPickerController picker = new TopicPickerController(context, tdlib);
+    picker.setArguments(new TopicPickerController.Args(chatId, topic -> {
+      lockedChatIds.remove(chatId);
+      if (!isDestroyed()) {
+        delegate.onTopicSelected(topic);
       }
-    });
-  }
-
-  private String getTopicColorEmoji (int colorValue) {
-    // Map topic colors to colored circle emojis
-    if (colorValue == 0) return "\uD83D\uDFE6"; // Default blue
-    // Normalize color (remove alpha if present)
-    int color = colorValue & 0x00FFFFFF;
-    // Map to closest emoji based on RGB values
-    int r = (color >> 16) & 0xFF;
-    int g = (color >> 8) & 0xFF;
-    int b = color & 0xFF;
-    // Simple heuristic based on dominant color
-    if (r > 200 && g < 150 && b < 150) return "\uD83D\uDD34"; // Red
-    if (r > 200 && g > 180 && b < 150) return "\uD83D\uDFE1"; // Yellow
-    if (r > 180 && g < 150 && b > 180) return "\uD83D\uDFE3"; // Purple
-    if (r < 150 && g > 200 && b < 150) return "\uD83D\uDFE2"; // Green
-    if (r > 200 && g > 100 && b > 150) return "\uD83D\uDFE0"; // Orange (for pink)
-    return "\uD83D\uDFE6"; // Blue (default)
+    }));
+    PopupLayout popup = picker.show();
+    if (popup != null) {
+      picker.setDismissListener(p -> lockedChatIds.remove(chatId));
+    } else {
+      lockedChatIds.remove(chatId);
+    }
   }
 
   private static final boolean OPEN_KEYBOARD_WITH_AUTOSCROLL = false;
@@ -3799,10 +3786,12 @@ public class ShareController extends TelegramViewController<ShareController.Args
     boolean sendAsCopy = ClientPolicy.sendAsCopy(hideAuthor,
       mode == MODE_MESSAGES ? messageProperties : null);
 
+    final LongSparseArray<List<TdApi.Function<?>>> newBotThreadFunctions = new LongSparseArray<>();
     for (int i = 0; i < selectedChatIds.size(); i++) {
       final long chatId = selectedChatIds.get(i);
       if (showErrorMessage(null, chatId, true, hideAuthor, removeCaptions))
         return;
+      final int firstFunctionIndex = functions.size();
 
       // Get message topic for forum chats
       final TdApi.MessageTopic messageTopicId = getMessageTopicForChat(chatId);
@@ -3921,9 +3910,41 @@ public class ShareController extends TelegramViewController<ShareController.Args
         default:
           return;
       }
+      if (startsNewBotThread(chatId) && functions.size() > firstFunctionIndex) {
+        // Sent once the thread exists, in the same order.
+        List<TdApi.Function<?>> chatFunctions = functions.subList(firstFunctionIndex, functions.size());
+        newBotThreadFunctions.put(chatId, new ArrayList<>(chatFunctions));
+        chatFunctions.clear();
+      }
     }
 
-    if (functions.size() == 1) {
+    final boolean openChat = !isSingleTap && (args.needOpenChat || forceGoToChat) && selectedChats.size() == 1;
+    for (int i = 0; i < newBotThreadFunctions.size(); i++) {
+      final long chatId = newBotThreadFunctions.keyAt(i);
+      final List<TdApi.Function<?>> chatFunctions = newBotThreadFunctions.valueAt(i);
+      String name = ForumTopicActions.botThreadName(getBotThreadText(chatFunctions), true);
+      ForumTopicActions.createBotThread(tdlib, chatId, name, info -> {
+        TdApi.MessageTopic topic = new TdApi.MessageTopicForum(info.forumTopicId);
+        for (TdApi.Function<?> function : chatFunctions) {
+          setMessageTopic(function, topic);
+          tdlib.client().send(function, tdlib.messageHandler());
+        }
+        if (openChat) {
+          tdlib.ui().post(() -> tdlib.ui().openChat(ShareController.this, chatId,
+            new TdlibUi.ChatOpenParameters().messageTopic(topic)));
+        }
+      }, error -> {
+        // Send without a thread rather than lose the content, as the official app does.
+        UI.showError(error);
+        for (TdApi.Function<?> function : chatFunctions) {
+          tdlib.client().send(function, tdlib.messageHandler());
+        }
+      });
+    }
+
+    if (functions.isEmpty()) {
+      // Everything waits for new threads.
+    } else if (functions.size() == 1) {
       tdlib.client().send(functions.get(0), tdlib.messageHandler());
     } else {
       tdlib.runOnTdlibThread(() -> {
@@ -3937,6 +3958,8 @@ public class ShareController extends TelegramViewController<ShareController.Args
 
     if (isSingleTap) {
       UI.showToast(R.string.DoneSave, Toast.LENGTH_SHORT);
+    } else if (openChat && newBotThreadFunctions.size() > 0) {
+      // The chat opens in its new thread once it exists.
     } else if ((args.needOpenChat || forceGoToChat) && selectedChats.size() == 1) {
       long selectedChatId = selectedChats.valueAt(0).getAnyId();
       TdApi.MessageTopic selectedTopic = getMessageTopicForChat(selectedChatId);
@@ -3953,6 +3976,56 @@ public class ShareController extends TelegramViewController<ShareController.Args
     }
 
     popupLayout.hideWindow(true);
+  }
+
+  /** The text of the first sent message, or its caption, to name a new thread after. */
+  private @Nullable String getBotThreadText (List<TdApi.Function<?>> functions) {
+    for (TdApi.Function<?> function : functions) {
+      TdApi.FormattedText text = null;
+      switch (function.getConstructor()) {
+        case TdApi.SendMessage.CONSTRUCTOR:
+          text = Td.textOrCaption(((TdApi.SendMessage) function).inputMessageContent);
+          break;
+        case TdApi.SendMessageAlbum.CONSTRUCTOR: {
+          TdApi.InputMessageContent[] contents = ((TdApi.SendMessageAlbum) function).inputMessageContents;
+          for (TdApi.InputMessageContent content : contents) {
+            text = Td.textOrCaption(content);
+            if (!Td.isEmpty(text)) {
+              break;
+            }
+          }
+          break;
+        }
+        case TdApi.ForwardMessages.CONSTRUCTOR: {
+          Args args = getArgumentsStrict();
+          if (args.messages != null && args.messages.length > 0) {
+            text = Td.textOrCaption(args.messages[0].content);
+          }
+          break;
+        }
+      }
+      if (!Td.isEmpty(text)) {
+        return text.text;
+      }
+    }
+    return null;
+  }
+
+  private static void setMessageTopic (TdApi.Function<?> function, TdApi.MessageTopic topic) {
+    switch (function.getConstructor()) {
+      case TdApi.SendMessage.CONSTRUCTOR:
+        ((TdApi.SendMessage) function).topicId = topic;
+        break;
+      case TdApi.SendMessageAlbum.CONSTRUCTOR:
+        ((TdApi.SendMessageAlbum) function).topicId = topic;
+        break;
+      case TdApi.ForwardMessages.CONSTRUCTOR:
+        ((TdApi.ForwardMessages) function).topicId = topic;
+        break;
+      case TdApi.SendInlineQueryResultMessage.CONSTRUCTOR:
+        ((TdApi.SendInlineQueryResultMessage) function).topicId = topic;
+        break;
+    }
   }
 
   private void onSent () {

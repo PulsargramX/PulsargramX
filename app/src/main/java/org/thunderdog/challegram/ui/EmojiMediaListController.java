@@ -534,9 +534,11 @@ public class EmojiMediaListController extends ViewController<EmojiLayout> implem
     icons.append(R.drawable.baseline_delete_24);
     strings.append(R.string.Delete);
 
-    ids.append(R.id.btn_send);
-    icons.append(R.drawable.deproko_baseline_send_24);
-    strings.append(R.string.Send);
+    if (getArguments().allowSendFromPreview()) {
+      ids.append(R.id.btn_send);
+      icons.append(R.drawable.deproko_baseline_send_24);
+      strings.append(R.string.Send);
+    }
 
     context.setButtons(this, animation, ids.get(), icons.get(), strings.get());
 

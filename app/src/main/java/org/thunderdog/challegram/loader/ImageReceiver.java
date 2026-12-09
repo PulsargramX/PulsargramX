@@ -1258,13 +1258,13 @@ public class ImageReceiver implements Watcher, ValueAnimator.AnimatorUpdateListe
 
             drawBitmap(c, bitmap, 0, 0, needMirrorHorizontally, needMirrorVertically, paint);
             if (paintState != null) {
-              paintState.draw(c, 0, 0, bitmap.getWidth(), bitmap.getHeight());
+              paintState.draw(c, 0, 0, bitmap.getWidth(), bitmap.getHeight(), new PaintState.Source(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), needMirrorHorizontally, needMirrorVertically), false);
             }
           } else {
             drawBitmap(c, bitmap, bitmapRect, rect, needMirrorHorizontally, needMirrorVertically, paint);
             if (paintState != null) {
               c.clipRect(rect);
-              DrawAlgorithms.drawPainting(c, bitmap, bitmapRect, rect, paintState);
+              DrawAlgorithms.drawPainting(c, bitmap, bitmapRect, rect, paintState, needMirrorHorizontally, needMirrorVertically);
             }
           }
         } else {
@@ -1272,7 +1272,7 @@ public class ImageReceiver implements Watcher, ValueAnimator.AnimatorUpdateListe
           drawBitmap(c, bitmap, 0, 0, needMirrorHorizontally, needMirrorVertically, paint);
           if (paintState != null) {
             c.clipRect(0, 0, bitmap.getWidth(), bitmap.getHeight());
-            paintState.draw(c, 0, 0, bitmap.getWidth(), bitmap.getHeight());
+            paintState.draw(c, 0, 0, bitmap.getWidth(), bitmap.getHeight(), new PaintState.Source(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), needMirrorHorizontally, needMirrorVertically), false);
           }
         }
 
@@ -1282,7 +1282,7 @@ public class ImageReceiver implements Watcher, ValueAnimator.AnimatorUpdateListe
         if (paintState != null) {
           c.save();
           c.clipRect(drawRegion);
-          DrawAlgorithms.drawPainting(c, bitmap, bitmapRect, drawRegion, paintState);
+          DrawAlgorithms.drawPainting(c, bitmap, bitmapRect, drawRegion, paintState, needMirrorHorizontally, needMirrorVertically);
           c.restore();
         }
       }

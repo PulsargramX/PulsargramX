@@ -76,6 +76,8 @@ import org.thunderdog.challegram.widget.ForceTouchView;
 import org.thunderdog.challegram.widget.SparseDrawableView;
 
 import java.io.File;
+import java.util.Collections;
+import java.util.List;
 
 import me.vkryl.android.AnimatorUtils;
 import me.vkryl.android.animator.FactorAnimator;
@@ -84,6 +86,9 @@ import me.vkryl.core.ColorUtils;
 import me.vkryl.core.MathUtils;
 import me.vkryl.core.lambda.CancellableRunnable;
 import me.vkryl.core.lambda.Destroyable;
+import tgx.player.SoftwareVideo;
+import tgx.player.VideoDecoderOption;
+import tgx.player.VideoFailure;
 import tgx.td.Td;
 
 public class MediaCellView extends ViewGroup implements
@@ -313,7 +318,7 @@ public class MediaCellView extends ViewGroup implements
     final int parentHeight = getMeasuredHeight();
 
     final int availWidth = fullWidth - paddingHorizontal * 2;
-    final int availHeight = fullHeight - offsetBottom;
+    final int availHeight = fullHeight - offsetBottom - offsetTop;
     int imageWidth, imageHeight;
     int imageWidthCropped, imageHeightCropped;
     if (media != null) {
@@ -355,7 +360,7 @@ public class MediaCellView extends ViewGroup implements
 
 
     int centerX = paddingHorizontal + availWidth / 2;
-    int centerY = availHeight / 2;
+    int centerY = offsetTop + availHeight / 2;
 
     int exactLeft = centerX - imageWidth / 2;
     int exactRight = centerX + imageWidth / 2;
@@ -466,7 +471,7 @@ public class MediaCellView extends ViewGroup implements
     final int childCount = getChildCount();
 
     final int availWidth = fullWidth - paddingHorizontal * 2;
-    final int availHeight = fullHeight - offsetBottom;
+    final int availHeight = fullHeight - offsetBottom - offsetTop;
     int imageWidth, imageHeight;
     int imageWidthCropped, imageHeightCropped;
     if (media != null) {
@@ -542,7 +547,7 @@ public class MediaCellView extends ViewGroup implements
       final int childCount = getChildCount();
 
       final int availWidth = fullWidth - paddingHorizontal * 2;
-      final int availHeight = fullHeight - offsetBottom;
+      final int availHeight = fullHeight - offsetBottom - offsetTop;
       int imageWidth, imageHeight;
       int imageWidthOriginal, imageHeightOriginal;
       if (media != null) {
@@ -626,9 +631,9 @@ public class MediaCellView extends ViewGroup implements
       final int parentHeight = getMeasuredHeight();
 
       final int availWidth = fullWidth - paddingHorizontal * 2;
-      final int availHeight = fullHeight - offsetBottom;
+      final int availHeight = fullHeight - offsetBottom - offsetTop;
       final int centerX = paddingHorizontal + availWidth / 2;
-      final int centerY = availHeight / 2;
+      final int centerY = offsetTop + availHeight / 2;
 
       for (int i = 0; i < childCount; i++) {
         View view = getChildAt(i);
@@ -853,6 +858,10 @@ public class MediaCellView extends ViewGroup implements
   private int fullWidth, fullHeight;
 
   public void layoutCell (int paddingHorizontal, int offsetLeft, int offsetTop, int offsetRight, int offsetBottom, int width, int height) {
+    boolean boundsChanged = fullWidth != width || fullHeight != height ||
+      this.paddingHorizontal != paddingHorizontal || this.offsetLeft != offsetLeft ||
+      this.offsetTop != offsetTop || this.offsetRight != offsetRight ||
+      this.offsetBottom != offsetBottom;
     this.fullWidth = width;
     this.fullHeight = height;
 
@@ -863,6 +872,9 @@ public class MediaCellView extends ViewGroup implements
     this.offsetBottom = offsetBottom;
 
     layoutReceivers();
+    if (boundsChanged) {
+      invalidateImage();
+    }
   }
 
   public void setOffsets (int paddingHorizontal, int offsetLeft, int offsetTop, int offsetRight, int offsetBottom) {
@@ -1909,7 +1921,17 @@ public class MediaCellView extends ViewGroup implements
   // Video
 
   public interface Callback {
-    default boolean onDisplayError (@NonNull PlaybackException error, @Nullable MediaItem item) {
+    default boolean onDisplayError (
+      @NonNull PlaybackException error,
+      @Nullable MediaItem item,
+      boolean needsConnection
+    ) {
+      return false;
+    }
+    default boolean onSoftwareVideo (MediaItem item, SoftwareVideo softwareVideo) {
+      return false;
+    }
+    default boolean onVideoFailure (MediaItem item, VideoFailure failure) {
       return false;
     }
     void onCanSeekChanged (MediaItem item, boolean canSeek);
@@ -1931,7 +1953,7 @@ public class MediaCellView extends ViewGroup implements
       if (Config.VIDEO_PLAYER_AVAILABLE) {
         if ((!isPlaying && !hideStaticView && !media.isAutoplay()) || view != getParent()) {
           setHideStaticView(true, true);
-          if (playerView != null) {
+          if (playerView != null && !playerView.showFailureAgain()) {
             playerView.playPause();
           }
           return true;
@@ -2039,12 +2061,18 @@ public class MediaCellView extends ViewGroup implements
     if (playerView == null) {
       videoParentView = new CellVideoView(getContext());
       videoParentView.setLayoutParams(FrameLayoutFix.newParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-      playerView = new VideoPlayerView(getContext(), videoParentView, 0, enableCropping, (error, item) -> {
-        if (callback == null || !callback.onDisplayError(error, item)) {
-          boolean isGif = item != null && item.isGifType();
-          UI.showToast(U.isUnsupportedFormat(error) ? (isGif ? R.string.GifPlaybackUnsupported : R.string.VideoPlaybackUnsupported) : (isGif ? R.string.GifPlaybackError : R.string.VideoPlaybackError), Toast.LENGTH_SHORT);
+      playerView = new VideoPlayerView(
+        getContext(),
+        videoParentView,
+        0,
+        enableCropping,
+        (error, item, needsConnection) -> {
+          if (callback == null || !callback.onDisplayError(error, item, needsConnection)) {
+            String text = VideoPlayerView.getErrorText(getContext(), error, item, needsConnection);
+            UI.showToast(text, needsConnection ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT);
+          }
         }
-      });
+      );
       playerView.forceLooping(forceTouchMode);
       playerView.setCallback(this);
       hideStaticView = true;
@@ -2149,6 +2177,42 @@ public class MediaCellView extends ViewGroup implements
   @Override
   public void onPlayError () {
     bufferingProgressView.setProgressVisible(false, false);
+  }
+
+  public @Nullable String getVideoDecoderName () {
+    return playerView != null ? playerView.getVideoDecoderName() : null;
+  }
+
+  public List<VideoDecoderOption> getVideoDecoders () {
+    return playerView != null ? playerView.getVideoDecoders() : Collections.emptyList();
+  }
+
+  public void chooseVideoDecoder (VideoDecoderOption decoder) {
+    if (playerView != null) {
+      playerView.chooseVideoDecoder(decoder);
+    }
+  }
+
+  public void checkSoftwareVideo () {
+    if (playerView != null) {
+      playerView.checkSoftwareVideo();
+    }
+  }
+
+  public void setVideoPlaying (boolean isPlaying) {
+    if (playerView != null && playerView.isPlaying() != isPlaying) {
+      playerView.playPause();
+    }
+  }
+
+  @Override
+  public boolean onSoftwareVideo (SoftwareVideo softwareVideo) {
+    return callback != null && callback.onSoftwareVideo(media, softwareVideo);
+  }
+
+  @Override
+  public boolean onVideoFailure (VideoFailure failure) {
+    return callback != null && callback.onVideoFailure(media, failure);
   }
 
   @Override

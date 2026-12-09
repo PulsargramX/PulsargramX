@@ -103,13 +103,9 @@ import org.thunderdog.challegram.mediaview.data.MediaItem;
 import org.thunderdog.challegram.mediaview.data.MediaStack;
 import org.thunderdog.challegram.mediaview.data.PollMediaGallery;
 import org.thunderdog.challegram.mediaview.gl.EGLEditorView;
-import org.thunderdog.challegram.mediaview.paint.PaintMode;
 import org.thunderdog.challegram.mediaview.paint.PaintState;
-import org.thunderdog.challegram.mediaview.paint.SimpleDrawing;
-import org.thunderdog.challegram.mediaview.paint.widget.ColorDirectionView;
-import org.thunderdog.challegram.mediaview.paint.widget.ColorPickerView;
-import org.thunderdog.challegram.mediaview.paint.widget.ColorPreviewView;
-import org.thunderdog.challegram.mediaview.paint.widget.ColorToneView;
+import org.thunderdog.challegram.mediaview.paint.PhotoPaintHost;
+import org.thunderdog.challegram.mediaview.paint.widget.PaintCanvasView;
 import org.thunderdog.challegram.navigation.BackHeaderButton;
 import org.thunderdog.challegram.navigation.DoubleHeaderView;
 import org.thunderdog.challegram.navigation.HeaderButton;
@@ -149,6 +145,7 @@ import org.thunderdog.challegram.ui.TextController;
 import org.thunderdog.challegram.unsorted.Settings;
 import org.thunderdog.challegram.unsorted.Size;
 import org.thunderdog.challegram.util.HapticMenuHelper;
+import org.thunderdog.challegram.util.OptionDelegate;
 import org.thunderdog.challegram.util.StringList;
 import org.thunderdog.challegram.util.text.BlockSwitches;
 import org.thunderdog.challegram.util.text.Text;
@@ -164,12 +161,12 @@ import org.thunderdog.challegram.widget.KeyboardFrameLayout;
 import org.thunderdog.challegram.widget.NoScrollTextView;
 import org.thunderdog.challegram.widget.PopupLayout;
 import org.thunderdog.challegram.widget.RootFrameLayout;
-import org.thunderdog.challegram.widget.ShadowView;
 import org.thunderdog.challegram.widget.TextFormattingLayout;
 import org.thunderdog.challegram.widget.VideoTimelineView;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -188,7 +185,13 @@ import me.vkryl.core.MathUtils;
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.collection.IntList;
 import me.vkryl.core.lambda.Destroyable;
+import me.vkryl.core.lambda.Future;
 import me.vkryl.core.lambda.RunnableData;
+import tgx.player.SoftwareVideo;
+import tgx.player.SoftwareVideos;
+import tgx.player.VideoDecoderOption;
+import tgx.player.VideoFailure;
+import tgx.player.VideoFailureReason;
 import tgx.td.ChatId;
 import tgx.td.MessageId;
 import tgx.td.Td;
@@ -200,7 +203,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   EmojiLayout.Listener, InputView.InputListener, InlineResultsWrap.OffsetProvider,
   MediaCellView.Callback, SliderView.Listener, TGLegacyManager.EmojiLoadListener, Menu, MoreDelegate,
   PopupLayout.TouchSectionProvider, FlingDetector.Callback, CallManager.CurrentCallListener,
-  ColorPreviewView.BrushChangeListener, PaintState.UndoStateListener, MediaView.FactorChangeListener,
+  MediaView.FactorChangeListener,
   EmojiToneHelper.Delegate, MessageListener, InputView.SelectionChangeListener, PopupLayout.ShowListener,
   RootFrameLayout.InsetsChangeListener, DateChangeListener {
 
@@ -881,13 +884,23 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     final boolean above = isCaptionAboveMediaForSending();
     final float offset = !above && keyboardFrameLayout != null && keyboardFrameLayout.getVisibility() == View.VISIBLE && keyboardFrameLayout.getParent() != null ? keyboardFrameLayout.getMeasuredHeight() : 0;
     final int topMargin = above ? getTopCaptionMargin() : 0;
+    final int verticalGravity = above ? Gravity.TOP : Gravity.BOTTOM;
     for (View captionControl : new View[] {captionWrapView, captionEmojiButton, captionDoneButton}) {
       FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) captionControl.getLayoutParams();
-      int gravity = (params.gravity & ~Gravity.VERTICAL_GRAVITY_MASK) | (above ? Gravity.TOP : Gravity.BOTTOM);
+      int gravity = (params.gravity & ~Gravity.VERTICAL_GRAVITY_MASK) | verticalGravity;
       if (params.gravity != gravity || params.topMargin != topMargin) {
         params.gravity = gravity;
         params.topMargin = topMargin;
         captionControl.setLayoutParams(params);
+      }
+    }
+    if (captionPositionButton != null) {
+      // The arrow inherits the caption wrapper's position. Use the tick's edge inside it.
+      FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) captionPositionButton.getLayoutParams();
+      int gravity = Gravity.RIGHT | verticalGravity;
+      if (params.gravity != gravity) {
+        params.gravity = gravity;
+        captionPositionButton.setLayoutParams(params);
       }
     }
     // Keep a top caption fixed while its parent follows the keyboard animation.
@@ -927,6 +940,8 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       checkCaptionButtonsY();
       captionEmojiButton.setEnabled(inCaption);
       captionDoneButton.setEnabled(inCaption);
+      // The fading tick shares the caption-position button's hit area outside editing.
+      captionDoneButton.setClickable(inCaption);
       mediaView.setDisableTouch(inCaption);
       mediaView.setButStillNeedClick(inCaption ? this : null);
 
@@ -1074,6 +1089,9 @@ public class MediaViewController extends ViewController<MediaViewController.Args
 
   @Override
   public boolean onKeyboardStateChanged (boolean visible) {
+    if (paintControlsWrap != null) {
+      paintControlsWrap.onKeyboardStateChanged(visible);
+    }
     if (mode == MODE_GALLERY) {
       if (visible && !getKeyboardState()) {
         closeEmojiKeyboard(true);
@@ -1224,7 +1242,10 @@ public class MediaViewController extends ViewController<MediaViewController.Args
 
   public void onMediaZoomStart () {
     if (mode == MODE_GALLERY && currentSection == SECTION_PAINT && paintView != null) {
-      paintView.getContentWrap().cancelDrawingByZoom();
+      PaintCanvasView canvas = paintView.getPaintCanvas();
+      if (canvas != null) {
+        canvas.cancelDrawingByZoom();
+      }
     }
   }
 
@@ -1509,6 +1530,8 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       case MODE_SIMPLE: {
         boolean isVisible = item.getCaption() != null;
         if (isVisible) {
+          TdApi.Message message = item.getMessage();
+          ((CustomTextView) captionView).setCanCopyContent(message == null || item.canBeSaved());
           ((CustomTextView) captionView).setText(item.getCaption().text, item.getCaptionEntities(), false);
           if (!animated && !this.isCaptionVisible) {
             this.isCaptionVisible = true;
@@ -1801,6 +1824,11 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       strings.append(R.string.ShowInChat);
     }
 
+    if (getVideoDecoderCell() != null) {
+      ids.append(R.id.btn_videoDecoder);
+      strings.append(R.string.VideoDecoder);
+    }
+
     if (item.canBeReported() && (item.getMessage() != null || stack.getCurrentIndex() == 0)) {
       ids.append(R.id.btn_messageReport);
       strings.append(R.string.Report);
@@ -1844,6 +1872,54 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     }
   }
   
+  private @Nullable MediaCellView getVideoDecoderCell () {
+    MediaItem item = stack.getCurrent();
+    MediaCellView cell = mediaView.findCellForItem(item);
+    return item.isVideo() && !item.isGifType() && cell != null &&
+      cell.getVideoDecoderName() != null && cell.getVideoDecoders().size() > 1 ? cell : null;
+  }
+
+  private static String getVideoDecoderTitle (VideoDecoderOption decoder) {
+    return Lang.getString(decoder.getTitleRes(), decoder.name);
+  }
+
+  private void showVideoDecoders () {
+    MediaCellView cell = getVideoDecoderCell();
+    if (cell == null) {
+      return;
+    }
+    List<VideoDecoderOption> decoders = cell.getVideoDecoders();
+    String currentName = cell.getVideoDecoderName();
+    int count = decoders.size();
+    int[] ids = new int[count];
+    String[] titles = new String[count];
+    int[] colors = new int[count];
+    int[] icons = new int[count];
+    for (int i = 0; i < count; i++) {
+      VideoDecoderOption decoder = decoders.get(i);
+      boolean isCurrent = decoder.name.equals(currentName);
+      ids[i] = R.id.btn_videoDecoder;
+      titles[i] = getVideoDecoderTitle(decoder);
+      colors[i] = isCurrent ? OptionColor.BLUE : OptionColor.NORMAL;
+      icons[i] = isCurrent ? R.drawable.baseline_check_24 : R.drawable.baseline_swap_horiz_24;
+    }
+    showOptions(null, ids, titles, colors, icons, new OptionDelegate() {
+      @Override
+      public Object getTagForItem (int position) {
+        return decoders.get(position);
+      }
+
+      @Override
+      public boolean onOptionItemPressed (View optionItemView, int id) {
+        VideoDecoderOption decoder = (VideoDecoderOption) optionItemView.getTag();
+        if (getVideoDecoderCell() == cell && !decoder.name.equals(cell.getVideoDecoderName())) {
+          cell.chooseVideoDecoder(decoder);
+        }
+        return true;
+      }
+    }, getForcedTheme());
+  }
+
   private ThemeDelegate getForcedTheme () { // TODO actually move this to ViewController?
     return ThemeSet.getBuiltinTheme(ThemeId.NIGHT_BLACK);
   }
@@ -1867,6 +1943,8 @@ public class MediaViewController extends ViewController<MediaViewController.Args
           });
         }
       });
+    } else if (id == R.id.btn_videoDecoder) {
+      showVideoDecoders();
     } else if (id == R.id.btn_saveGif) {
       TdApi.File file = item.getTargetFile();
       if (file != null) {
@@ -1940,7 +2018,8 @@ public class MediaViewController extends ViewController<MediaViewController.Args
         if (!file.imageGalleryFile.hasCaption()) {
           file.imageGalleryFile.setCaption(item.getCaption());
         }
-        TdApi.InputMessageContent content = TD.toContent(tdlib, file.imageGalleryFile, false, false, item.showCaptionAboveMedia(), item.hasSpoiler(), ChatId.isSecret(item.getSourceChatId()));
+        boolean grouped = item.getMessage() != null && item.getMessage().mediaAlbumId != 0;
+        TdApi.InputMessageContent content = TD.toContent(tdlib, item.getSourceChatId(), file.imageGalleryFile, false, grouped, false, item.showCaptionAboveMedia(), item.hasSpoiler(), ChatId.isSecret(item.getSourceChatId()));
         UI.post(() -> {
           tdlib.editMessageMedia(item.getSourceChatId(), item.getSourceMessageId(), content, new MediaToReplacePickerManager.LocalPickedFile(file.imageGalleryFile, null));
           forceClose();
@@ -2926,6 +3005,10 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       setFullScreen(true);
       setLowProfile(true);
       pipItem = null;
+      MediaCellView cell = mediaView.findCellForItem(stack.getCurrent());
+      if (cell != null) {
+        cell.checkSoftwareVideo();
+      }
     } else if (pipFactor == 1f) {
       setFullScreen(false);
       setLowProfile(false);
@@ -3345,13 +3428,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   private EditButton rotateButton;
   private RotationControlView rotationControlView;
 
-  private FrameLayoutFix paintControlsWrap;
-  private ColorPickerView colorPickerView;
-  private ColorToneView colorToneView;
-  private ShadowView colorToneShadow;
-  private ImageView undoButton;
-  private EditButton paintTypeButton;
-  private ColorPreviewView colorPreviewView;
+  private PhotoPaintHost paintControlsWrap;
 
   private static final float COUNTER_SCALE = .7f;
 
@@ -3367,6 +3444,12 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     if (showOtherMedias) {
       if (commit) {
         setShowOtherMedias(false);
+      }
+      return true;
+    }
+    if (currentSection == SECTION_PAINT && paintControlsWrap != null && paintControlsWrap.hasBackAction()) {
+      if (commit) {
+        paintControlsWrap.onBackPressed();
       }
       return true;
     }
@@ -3554,27 +3637,191 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   }
 
   @Override
-  public boolean onDisplayError (@NonNull PlaybackException error, @Nullable MediaItem item) {
-    boolean isGif = item != null && item.isGifType();
-    String info = Lang.getString(U.isUnsupportedFormat(error) ? (isGif ? R.string.GifPlaybackUnsupported : R.string.VideoPlaybackUnsupported) : (isGif ? R.string.GifPlaybackError : R.string.VideoPlaybackError));
-    showOptions(info, new int[]{R.id.btn_view, R.id.btn_cancel}, new String[]{Lang.getString(R.string.ViewVideoError), Lang.getString(R.string.Cancel)}, new int[] {OptionColor.RED, OptionColor.NORMAL}, new int[] {R.drawable.baseline_bug_report_24, R.drawable.baseline_cancel_24}, (itemView, id) -> {
-      if (id == R.id.btn_view) {
-        forceClose();
-        TextController c = new TextController(context, tdlib);
+  public boolean onDisplayError (
+    @NonNull PlaybackException error,
+    @Nullable MediaItem item,
+    boolean needsConnection
+  ) {
+    String info = VideoPlayerView.getErrorText(context, error, item, needsConnection);
+    return showOptions(
+      info,
+      new int[] {R.id.btn_view, R.id.btn_cancel},
+      new String[] {Lang.getString(R.string.ViewVideoError), Lang.getString(R.string.Cancel)},
+      new int[] {OptionColor.RED, OptionColor.NORMAL},
+      new int[] {R.drawable.baseline_bug_report_24, R.drawable.baseline_cancel_24},
+      (itemView, id) -> {
+        if (id == R.id.btn_view) {
+          String decoders = SoftwareVideos.describeFailedVideoDecoders(context, error);
+          showVideoLog(
+            Log.toPreviewString(error) +
+            "\n\n" +
+            (decoders != null ? decoders + "\n\n" : "") +
+            U.getUsefulMetadata(tdlib) +
+            "\n\n" +
+            Log.toString(error, true)
+          );
+        }
+        return true;
+      },
+      getForcedTheme()
+    ) != null;
+  }
 
-        String log =
-          Log.toPreviewString(error) +
-          "\n\n" +
-          U.getUsefulMetadata(tdlib) +
-          "\n\n" +
-          Log.toString(error, true);
+  private boolean canShowVideoAlert (MediaItem item, @Nullable MediaCellView cell) {
+    // The viewer of self-destructing media closes once the finger is lifted
+    return stack.getCurrent() == item && cell != null && !inPictureInPicture &&
+      mode != MODE_SECRET && (popupView == null || !popupView.isWindowHidden());
+  }
 
-        c.setArguments(TextController.Arguments.fromRawText(Lang.getString(R.string.VideoErrorLog), log, "text/plain"));
-        context.navigation().navigateTo(c);
-      }
-      return true;
-    }, getForcedTheme());
+  @Override
+  public boolean onVideoFailure (MediaItem item, VideoFailure failure) {
+    MediaCellView cell = mediaView.findCellForItem(item);
+    // A decoder fails while the video plays, e.g. under another popup, and is reported again then
+    boolean isCovered = failure.decoderName != null && popupView != null &&
+      context.getCurrentPopupWindow() != popupView;
+    if (!canShowVideoAlert(item, cell) || isCovered) {
+      return false;
+    }
+    if (failure.reason == VideoFailureReason.NO_OUTPUT &&
+      failure.error instanceof PlaybackException) {
+      return onDisplayError((PlaybackException) failure.error, item, false);
+    }
+    String info;
+    int decoderRes = R.string.VideoDecoderCurrent;
+    switch (failure.reason) {
+      case DROPS_FRAMES:
+        info = Lang.getString(R.string.VideoDecoderDropsFrames);
+        break;
+      case NO_FRAMES:
+        info = Lang.getString(R.string.VideoDecoderNoFrames);
+        break;
+      case CHOSEN_FAILED:
+        info = Lang.getString(R.string.VideoDecoderChosenFailed);
+        decoderRes = R.string.VideoDecoderFailed;
+        break;
+      case NEEDS_CONNECTION:
+        info = Lang.getString(R.string.VideoPlaybackNeedsConnection);
+        break;
+      default:
+        info = Lang.getString(R.string.VideoNoDecoder, failure.getFormatName());
+        break;
+    }
+    String decoder = failure.decoder != null ?
+      getVideoDecoderTitle(failure.decoder) : failure.decoderName;
+    if (decoder != null) {
+      info += "\n\n" + Lang.getString(decoderRes, decoder);
+    }
+    return showVideoAlert(
+      item,
+      cell,
+      info,
+      failure.otherDecoders,
+      failure::describe,
+      failure.error
+    );
+  }
+
+  private boolean showVideoAlert (
+    MediaItem item,
+    MediaCellView cell,
+    String info,
+    List<VideoDecoderOption> decoders,
+    Future<String> details,
+    @Nullable Throwable error
+  ) {
+    int decoderCount = decoders.size();
+    IntList ids = new IntList(decoderCount + 3);
+    IntList colors = new IntList(decoderCount + 3);
+    IntList icons = new IntList(decoderCount + 3);
+    StringList titles = new StringList(decoderCount + 3);
+    for (VideoDecoderOption decoder : decoders) {
+      ids.append(R.id.btn_videoDecoder);
+      titles.append(getVideoDecoderTitle(decoder));
+      colors.append(OptionColor.NORMAL);
+      icons.append(R.drawable.baseline_swap_horiz_24);
+    }
+    ids.append(R.id.btn_play);
+    titles.append(R.string.SoftwareVideoContinue);
+    colors.append(OptionColor.NORMAL);
+    icons.append(R.drawable.baseline_play_circle_filled_24_white);
+    ids.append(R.id.btn_view);
+    titles.append(R.string.SoftwareVideoDetails);
+    colors.append(OptionColor.RED);
+    icons.append(R.drawable.baseline_bug_report_24);
+    ids.append(R.id.btn_cancel);
+    titles.append(R.string.Cancel);
+    colors.append(OptionColor.NORMAL);
+    icons.append(R.drawable.baseline_cancel_24);
+    PopupLayout popupLayout = showOptions(
+      info, ids.get(), titles.get(), colors.get(), icons.get(), new OptionDelegate() {
+        @Override
+        public Object getTagForItem (int position) {
+          return position < decoderCount ? decoders.get(position) : null;
+        }
+
+        @Override
+        public boolean onOptionItemPressed (View optionItemView, int id) {
+          if (id == R.id.btn_view) {
+            showVideoLog(
+              details.getValue() +
+              "\n\n" +
+              U.getUsefulMetadata(tdlib) +
+              (error != null ? "\n\n" + Log.toString(error, true) : "")
+            );
+          } else if (id == R.id.btn_play || id == R.id.btn_videoDecoder) {
+            if (stack.getCurrent() == item && mediaView.findCellForItem(item) == cell) {
+              if (id == R.id.btn_videoDecoder) {
+                cell.chooseVideoDecoder((VideoDecoderOption) optionItemView.getTag());
+              }
+              cell.setVideoPlaying(true);
+            }
+          }
+          return true;
+        }
+      },
+      getForcedTheme()
+    );
+    if (popupLayout == null) {
+      return false;
+    }
+    cell.setVideoPlaying(false);
     return true;
+  }
+
+  private void showVideoLog (String log) {
+    forceClose();
+    TextController c = new TextController(context, tdlib);
+    String title = Lang.getString(R.string.VideoErrorLog);
+    c.setArguments(TextController.Arguments.fromRawText(title, log, "text/plain"));
+    context.navigation().navigateTo(c);
+  }
+
+  @Override
+  public boolean onSoftwareVideo (MediaItem item, SoftwareVideo softwareVideo) {
+    MediaCellView cell = mediaView.findCellForItem(item);
+    if (!canShowVideoAlert(item, cell)) {
+      return false;
+    }
+    String info;
+    switch (softwareVideo.reason) {
+      case START_FAILED:
+        info = Lang.getString(R.string.SoftwareVideoStartFailed);
+        break;
+      case DECODING_FAILED:
+        info = Lang.getString(R.string.SoftwareVideoDecodingFailed);
+        break;
+      default:
+        info = Lang.getString(R.string.SoftwareVideoUnsupported, softwareVideo.getFormatName());
+        break;
+    }
+    return showVideoAlert(
+      item,
+      cell,
+      info,
+      Collections.emptyList(),
+      softwareVideo::describe,
+      softwareVideo.error
+    );
   }
 
   @Override
@@ -5572,17 +5819,20 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       this.controlsMargin = margin;
       Views.setBottomMargin(thumbsRecyclerView, margin);
       Views.setBottomMargin(editWrap, margin);
+      if (paintControlsWrap != null) {
+        Views.setBottomMargin(paintControlsWrap, getPaintControlsBottomMargin());
+      }
       updateBottomWrapMargin();
       bottomSpace.setLayoutHeight(margin, false);
       bottomSpace.setVisibility(margin > 0 && !emojiShown ? View.VISIBLE : View.GONE);
     }
   }
 
-  private int bottomInnerMargin;
-  private int mediaKeyboardOverlap;
+  private int bottomInnerMargin, bottomInnerMarginWithoutIme;
+  private int mediaImeMargin;
 
-  int getMediaKeyboardOverlap () {
-    return mode == MODE_GALLERY ? mediaKeyboardOverlap : 0;
+  int getMediaViewportHeight (int measuredHeight) {
+    return mode == MODE_GALLERY ? measuredHeight + mediaImeMargin : measuredHeight;
   }
 
   private int topOffset;
@@ -5591,6 +5841,9 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     if (this.topOffset != topOffset) {
       this.topOffset = topOffset;
       Views.setPaddingTop(othersView, topOffset);
+      if (paintControlsWrap != null) {
+        paintControlsWrap.setTopInset(topOffset);
+      }
       if (receiverView != null) {
         FrameLayout.LayoutParams fp = (FrameLayout.LayoutParams) receiverView.getLayoutParams();
         if (topOffset > 0) {
@@ -5636,10 +5889,13 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   public void dispatchSystemInsets (View parentView, ViewGroup.MarginLayoutParams originalParams, Rect legacyInsets, Rect insets, Rect insetsWithoutIme, Rect systemInsets, Rect systemInsetsWithoutIme, boolean fitsSystemWindows) {
     super.dispatchSystemInsets(parentView, originalParams, legacyInsets, insets, insetsWithoutIme, systemInsets, systemInsetsWithoutIme, fitsSystemWindows);
     int bottomInset = insets.bottom;
-    boolean changed = this.bottomInnerMargin != bottomInset;
+    boolean changed = this.bottomInnerMargin != bottomInset || this.bottomInnerMarginWithoutIme != insetsWithoutIme.bottom;
     this.bottomInnerMargin = bottomInset;
-    // The popup already excludes the portion of the keyboard applied as a margin.
-    mediaKeyboardOverlap = Math.max(0, bottomInset - Math.max(legacyInsets.bottom, insetsWithoutIme.bottom));
+    // Editor sections keep their layout while the keyboard is open.
+    this.bottomInnerMarginWithoutIme = insetsWithoutIme.bottom;
+    updatePaintControlsInsets();
+    // Keep the preview centered in the editor while the caption follows the keyboard.
+    mediaImeMargin = Math.max(0, legacyInsets.bottom - insetsWithoutIme.bottom);
     if (useEdgeToEdge() || (mode == MODE_GALLERY && isFromCamera)) {
       int controlsMargin = useEdgeToEdge() || bottomInset <= Screen.getNavigationBarHeight() ? bottomInset : 0;
       setControlsMargin(controlsMargin);
@@ -5914,7 +6170,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     if (mode != MODE_GALLERY) {
       return 0;
     }
-    int add = useEdgeToEdge() || isFromCamera ? this.bottomInnerMargin : 0;
+    int add = useEdgeToEdge() || isFromCamera ? this.bottomInnerMarginWithoutIme : 0;
     switch (section) {
       case SECTION_CAPTION: {
         return 0; // Screen.dp(56f);
@@ -5935,10 +6191,13 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     return 0;
   }
 
-  private static int getSectionTopOffset (int section) {
+  private int getSectionTopOffset (int section) {
     switch (section) {
       case SECTION_CROP: {
         return Screen.getStatusBarHeight() * 2;
+      }
+      case SECTION_PAINT: {
+        return mode == MODE_GALLERY ? topOffset + PhotoPaintHost.getTopBarHeight() : 0;
       }
     }
     return 0;
@@ -6348,131 +6607,53 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       }
       case SECTION_PAINT: {
         if (paintControlsWrap == null) {
-          FrameLayoutFix.LayoutParams params;
+          paintControlsWrap = new PhotoPaintHost(context(), new PhotoPaintHost.Delegate() {
+            @Override
+            public ViewController<?> getPaintController () {
+              return MediaViewController.this;
+            }
 
-          // FIXME use less height
-          params = FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.BOTTOM);
+            @Override
+            public ThemeDelegate getPaintTheme () {
+              return getForcedTheme();
+            }
 
-          paintControlsWrap = new FrameLayoutFix(context());
-          paintControlsWrap.setAlpha(0f);
-          paintControlsWrap.setLayoutParams(params);
+            @Override
+            public void onPaintBottomModeChanged (PhotoPaintHost host) {
+              updatePaintControlsLayout();
+            }
 
-          int margin = Screen.dp(56f);
-          int padding = Screen.dp(18f);
-
-          params = FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, Screen.dp(12f) + padding * 2, Gravity.BOTTOM);
-          View backgroundView = new View(context());
-          backgroundView.setBackgroundColor(Theme.getColor(ColorId.transparentEditor));
-          backgroundView.setLayoutParams(params);
-          paintControlsWrap.addView(backgroundView);
-
-          params = FrameLayoutFix.newParams(Screen.dp(56f), Screen.dp(48f), Gravity.LEFT | Gravity.BOTTOM);
-          undoButton = new ImageView(context());
-          undoButton.setId(R.id.paint_undo);
-          undoButton.setOnClickListener(this);
-          undoButton.setOnLongClickListener(v -> {
-            if (paintView != null && !paintView.getContentWrap().isBusy()) {
-              showOptions(null, new int[]{R.id.paint_clear, R.id.btn_cancel}, new String[]{Lang.getString(R.string.ClearDrawing), Lang.getString(R.string.Cancel)}, new int[] {OptionColor.RED, OptionColor.NORMAL}, new int[] {R.drawable.baseline_delete_24, R.drawable.baseline_cancel_24}, (itemView, id) -> {
-                if (id == R.id.paint_clear) {
-                  undoAllPaintActions();
+            @Override
+            public void setPaintContentOffset (float offsetY, boolean animated) {
+              if (mediaView != null) {
+                View cell = mediaView.getBaseCell();
+                cell.animate().cancel();
+                if (animated) {
+                  cell.animate().translationY(offsetY).setDuration(180).setInterpolator(AnimatorUtils.DECELERATE_INTERPOLATOR).start();
+                } else {
+                  cell.setTranslationY(offsetY);
                 }
-                return true;
-              }, getForcedTheme());
-              return true;
-            }
-            return false;
-          });
-          undoButton.setScaleType(ImageView.ScaleType.CENTER);
-          undoButton.setImageResource(R.drawable.baseline_undo_24);
-          undoButton.setColorFilter(0xffffffff);
-          Views.setClickable(undoButton);
-          undoButton.setBackgroundResource(R.drawable.bg_btn_header_light);
-          undoButton.setLayoutParams(params);
-          paintControlsWrap.addView(undoButton);
-
-          params = FrameLayoutFix.newParams(Screen.dp(56f), Screen.dp(48f), Gravity.RIGHT | Gravity.BOTTOM);
-          paintTypeButton = new EditButton(context());
-          paintTypeButton.setId(R.id.btn_paintType);
-          paintTypeButton.setUseFastAnimations();
-          paintTypeButton.setOnClickListener(this);
-          paintTypeButton.setIcon(getIconForPaintType(PaintMode.PATH), false, false);
-          paintTypeButton.setLayoutParams(params);
-          paintControlsWrap.addView(paintTypeButton);
-
-          params = FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, Screen.dp(12f) + padding * 2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-          params.leftMargin = params.rightMargin = margin - padding;
-          colorPickerView = new ColorPickerView(context());
-          colorPickerView.setToneEventListener(new ColorPickerView.ToneEventListener() {
-            @Override
-            public void onLongTapStateChanged (ColorPickerView v, boolean inLongTap) {
-              showDefaultBrushHint();
-            }
-
-            @Override
-            public void onTonePicking (ColorPickerView v, boolean pickingTone) {
-              if (pickingTone) {
-                Settings.instance().markTutorialAsComplete(Settings.TUTORIAL_BRUSH_COLOR_TONE);
               }
             }
-          });
-          colorPickerView.setPadding(padding, padding, padding, padding);
-          colorPickerView.setLayoutParams(params);
-          paintControlsWrap.addView(colorPickerView);
 
-          params = FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, Screen.dp(220f), Gravity.BOTTOM);
-          params.bottomMargin = Screen.dp(12f) + padding * 2;
-
-          colorToneView = new ColorToneView(context());
-          colorToneView.setAlpha(0f);
-          colorToneView.setLayoutParams(params);
-          paintControlsWrap.addView(colorToneView);
-
-          colorToneShadow = new ShadowView(context());
-          colorToneShadow.setSimpleTopShadow(true);
-          colorToneShadow.setAlpha(0f);
-          params = FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, colorToneShadow.getLayoutParams().height, Gravity.BOTTOM);
-          params.bottomMargin = Screen.dp(220f) + Screen.dp(12f) + padding * 2;
-          colorToneShadow.setLayoutParams(params);
-          paintControlsWrap.addView(colorToneShadow);
-
-          int addY = Screen.dp(78f);
-          params = FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, Screen.dp(220f) + padding + addY, Gravity.BOTTOM);
-          params.bottomMargin = Screen.dp(12f) + padding;
-
-          ColorDirectionView colorDirectionView = new ColorDirectionView(context());
-          colorDirectionView.setPadding(0, addY, 0, 0);
-          colorDirectionView.setLayoutParams(params);
-          paintControlsWrap.addView(colorDirectionView);
-
-          params = FrameLayoutFix.newParams(Screen.dp(48f), Screen.dp(48f), Gravity.LEFT | Gravity.BOTTOM);
-          params.leftMargin = margin - Screen.dp(48f) / 2;
-          params.bottomMargin = (Screen.dp(12f) + padding * 2) / 2 - Screen.dp(48f) / 2;
-          colorPreviewView = new ColorPreviewView(context());
-          colorPreviewView.setColorChangeListener((v, color) -> {
-            showDefaultBrushHint();
-          });
-          colorPreviewView.setPositionChangeListener(() -> {
-            if (this.brushToneHint != null) {
-              this.brushToneHint.reposition();
+            @Override
+            public float getPaintContentOffset () {
+              return mediaView != null ? mediaView.getBaseCell().getTranslationY() : 0f;
             }
           });
-          colorPreviewView.setBrushChangeListener(this);
-          colorPreviewView.setTone(colorToneView);
-          colorPreviewView.setDirection(colorDirectionView);
-          colorPreviewView.setLayoutParams(params);
-          paintControlsWrap.addView(colorPreviewView);
-
-          colorToneView.setPreview(colorPreviewView);
-          colorPickerView.setPreview(colorPreviewView);
-          colorPickerView.setTone(colorToneView, colorToneShadow);
-          colorPickerView.setDirection(colorDirectionView);
+          paintControlsWrap.setAlpha(0f);
         }
-
-        setPaintType(PaintMode.restore(), false);
-        checkCanUndo();
-        colorPreviewView.reset(true);
-
-        bottomWrap.addView(paintControlsWrap);
+        paintControlsWrap.setTopInset(topOffset);
+        updatePaintControlsInsets();
+        FrameLayoutFix.LayoutParams paintParams = FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        paintParams.bottomMargin = getPaintControlsBottomMargin();
+        paintControlsWrap.setLayoutParams(paintParams);
+        int paintControlsIndex = contentView.indexOfChild(bottomWrap);
+        if (paintControlsIndex != -1) {
+          contentView.addView(paintControlsWrap, paintControlsIndex + 1);
+        } else {
+          contentView.addView(paintControlsWrap);
+        }
 
         break;
       }
@@ -6966,6 +7147,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
 
   private MediaItem paintingItem;
   private int paintingWidth, paintingHeight;
+  private Bitmap paintingBitmap;
 
   private boolean preparePaint () {
     MediaItem item = stack.getCurrent();
@@ -6980,9 +7162,11 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       return false;
     }
 
-    currentPaintState = obtainPaintState(true);
-    currentPaintState.addUndoStateListener(this);
-    oldPaintState = new PaintState(currentPaintState);
+    // Edit a copy, so the applied state stays intact until the changes are confirmed.
+    PaintState appliedPaintState = obtainPaintState(false);
+    oldPaintState = appliedPaintState != null ? appliedPaintState : new PaintState();
+    currentPaintState = appliedPaintState != null ? new PaintState(appliedPaintState) : new PaintState();
+    paintingBitmap = bitmap;
 
     currentCropState = obtainCropState(false);
 
@@ -7008,7 +7192,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   private float paintSectionFactor;
 
   private void setPaintSectionFactor (float factor) {
-    if (Config.MASKS_TEXTS_AVAILABLE && this.paintSectionFactor != factor) {
+    if (this.paintSectionFactor != factor) {
       this.paintSectionFactor = factor;
       cropOrStickerButton.setSecondFactor(factor);
       adjustOrTextButton.setSecondFactor(factor);
@@ -7029,70 +7213,35 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     if (paintView == null) {
       paintView = new EGLEditorView(context());
       paintView.setLayoutParams(FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
-      applyPaintingMode(paintType);
     }
 
-    paintView.getContentWrap().setBrushParameters(colorPreviewView.getBrushColor(), colorPreviewView.getBrushRadius(getBrushScale()));
-
     paintView.reset(paintingItem.getSourceGalleryFile(), paintingWidth, paintingHeight, null, null, currentPaintState);
+    paintView.setPaintSourceBitmap(paintingBitmap);
     boolean changed = paintingItem.setPaintState(null, false);
 
     mediaView.getBaseCell().addView(paintView);
     paintView.setEditorVisible(true);
 
-    paintView.getContentWrap().setDrawingListener((v, mode) -> {
-      showDefaultBrushHint();
-    });
+    PaintCanvasView canvas = paintView.getPaintCanvas();
+    if (canvas != null && paintControlsWrap != null) {
+      paintControlsWrap.attach(currentPaintState, canvas);
+    }
 
     if (changed) {
       mediaView.getBaseReceiver().invalidate();
     }
-
-    showDefaultBrushHint();
   }
-
-  public void showDefaultBrushHint () {
-    if (paintView != null && paintView.isEditorVisible() && !paintView.getContentWrap().hasEffectiveDrawing()) {
-      CharSequence text;
-      int textFlags = 0;
-      if (colorPickerView.isInLongTap()) {
-        float hue = colorPreviewView.getHue();
-        float[] hsv = colorPreviewView.getHsv();
-        int color = colorPreviewView.getBrushColor();
-        text =
-          Strings.getColorRepresentation(Settings.COLOR_FORMAT_HEX, hue, hsv[1], hsv[2], color, true) + "\n" +
-          Strings.getColorRepresentation(Settings.COLOR_FORMAT_RGB, hue, hsv[1], hsv[2], color, true) + "\n" +
-          Strings.getColorRepresentation(Settings.COLOR_FORMAT_HSL, hue, hsv[1], hsv[2], color, true) + "\n" +
-          Lang.getStringBold(R.string.BrushSize, U.formatFloat(colorPreviewView.getBrushRadius(1f), false));
-        textFlags = Text.FLAG_ALIGN_CENTER;
-      } else if (Settings.instance().needTutorial(Settings.TUTORIAL_BRUSH_COLOR_TONE)) {
-        text = Lang.getString(R.string.HoldToTone);
-      } else {
-        text = null;
-      }
-      if (!StringUtils.isEmpty(text)) {
-        if (brushToneHint != null) {
-          if (!text.equals(brushToneHint.getContentText())) {
-            brushToneHint.reset(context().tooltipManager().newContent(tdlib, text, textFlags), 0);
-          }
-          brushToneHint.show();
-        } else {
-          brushToneHint = context().tooltipManager().builder(colorPreviewView).preventHideOnTouch(true).color(context().tooltipManager().overrideColorProvider(getForcedTheme())).show(context().tooltipManager().newContent(tdlib, text, textFlags));
-        }
-        return;
-      }
-    }
-    if (brushToneHint != null) {
-      brushToneHint.hideNow();
-    }
-  }
-
-  private TooltipOverlayView.TooltipInfo brushToneHint;
 
   private void hidePaintEditor () {
+    if (paintControlsWrap != null) {
+      paintControlsWrap.detach(paintingItem != null ? paintingItem.getPaintState() : null, oldPaintState);
+    }
+    updatePaintControlsLayout();
     if (paintView != null) {
       paintView.setEditorVisible(false);
+      paintView.setPaintSourceBitmap(null);
     }
+    paintingBitmap = null;
     if (paintingItem != null && paintingItem.setPaintState(paintingItem.getPaintState(), false)) {
       if (mediaView != null) {
         mediaView.getBaseReceiver().invalidate();
@@ -7103,113 +7252,38 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       paintView.setScaleX(1f);
       paintView.setScaleY(1f);
     }
-    showDefaultBrushHint();
   }
 
-  private static int getIconForPaintType (int type) {
-    switch (type) {
-      case PaintMode.PATH:
-        return R.drawable.baseline_adjust_24;
-      case PaintMode.FREE_MOVEMENT:
-        return R.drawable.baseline_zoom_out_map_24;
-      case PaintMode.ARROW:
-        return R.drawable.baseline_arrow_upward_24;
-      case PaintMode.RECTANGLE:
-        return R.drawable.baseline_crop_3_2_24;
+  private int getPaintBottomMode () {
+    return paintControlsWrap != null && currentSection == SECTION_PAINT ? paintControlsWrap.getBottomMode() : PhotoPaintHost.BOTTOM_ABOVE_CONTROLS;
+  }
+
+  /** Text editing and the sticker sheet take the place of the edit buttons. */
+  private void updatePaintControlsLayout () {
+    int mode = getPaintBottomMode();
+    if (editWrap != null) {
+      editWrap.setVisibility(mode == PhotoPaintHost.BOTTOM_ABOVE_CONTROLS ? View.VISIBLE : View.INVISIBLE);
     }
-    return R.drawable.baseline_bubble_chart_24;
-  }
-
-  private int paintType;
-
-  private void setPaintType (int mode, boolean changeByUser) {
-    if (this.paintType != mode) {
-      this.paintType = mode;
-      if (changeByUser) {
-        PaintMode.save(mode);
-      }
-      paintTypeButton.setIcon(getIconForPaintType(mode), changeByUser, false);
-      applyPaintingMode(mode);
+    if (paintControlsWrap != null) {
+      Views.setBottomMargin(paintControlsWrap, getPaintControlsBottomMargin());
     }
   }
 
-  private void showPaintTypes () {
-    // TODO design
-
-    boolean canErase = currentPaintState != null && !currentPaintState.isEmpty();
-
-    IntList ids = new IntList(5);
-    IntList icons = new IntList(5);
-    StringList strings = new StringList(5);
-
-    ids.append(R.id.paint_mode_path);
-    icons.append(R.drawable.baseline_adjust_24);
-    strings.append(R.string.PaintModeDoodle);
-
-    ids.append(R.id.paint_mode_arrow);
-    icons.append(R.drawable.baseline_arrow_upward_24);
-    strings.append(R.string.PaintModeArrow);
-
-    ids.append(R.id.paint_mode_rect);
-    icons.append(R.drawable.baseline_crop_3_2_24);
-    strings.append(R.string.PaintModeRect);
-
-    if (currentPaintState != null && currentPaintState.isEmpty()) {
-      ids.append(R.id.paint_mode_fill);
-      icons.append(R.drawable.baseline_format_color_fill_24);
-      strings.append(R.string.PaintModeFill);
+  private int getPaintControlsBottomMargin () {
+    switch (getPaintBottomMode()) {
+      case PhotoPaintHost.BOTTOM_FULL:
+        return useEdgeToEdge() || isFromCamera ? 0 : controlsMargin;
+      case PhotoPaintHost.BOTTOM_ABOVE_INSETS:
+        return controlsMargin;
+      default:
+        return Screen.dp(56f) + controlsMargin;
     }
-
-    /*ids.append(R.id.paint_mode_zoom);
-    icons.append(R.drawable.ic_zoom_out_map_black_24dp);
-    strings.append(R.string.PaintModeZoomArea);*/
-
-    /*if (canErase) {
-      ids.append(R.id.paint_clear);
-      icons.append(R.drawable.ic_delete_white);
-      strings.append("Clear all");
-    }*/
-
-    showOptions(null, ids.get(), strings.get(), null, icons.get(), (itemView, id) -> {
-      final int paintMode;
-      if (id == R.id.paint_mode_path) {
-        paintMode = PaintMode.PATH;
-      } else if (id == R.id.paint_mode_arrow) {
-        paintMode = PaintMode.ARROW;
-      } else if (id == R.id.paint_mode_rect) {
-        paintMode = PaintMode.RECTANGLE;
-      } else if (id == R.id.paint_mode_zoom) {
-        paintMode = PaintMode.FREE_MOVEMENT;
-      } else if (id == R.id.paint_mode_fill) {
-        int color = colorPickerView.getPreview().getBrushColor();
-        SimpleDrawing drawing = new SimpleDrawing(SimpleDrawing.TYPE_FILLING);
-        drawing.setBrushParameters(color, 0);
-        currentPaintState.addSimpleDrawing(drawing);
-        currentPaintState.trackSimpleDrawingAction(drawing);
-        return true;
-        /*case R.id.paint_clear: {
-          undoAllPaintActions();
-          return true;
-        }*/
-      } else {
-        return true;
-      }
-      setPaintType(paintMode, true);
-      return true;
-    }, getForcedTheme());
   }
 
-  private void checkCanUndo () {
-    setCanUndo(currentPaintState != null && !currentPaintState.isEmpty());
-  }
-
-  private boolean canUndo = true;
-
-  private void setCanUndo (boolean canUndo) {
-    if (this.canUndo != canUndo) {
-      this.canUndo = canUndo;
-      undoButton.setAlpha(canUndo ? 1f : .4f);
-      undoButton.setEnabled(canUndo);
+  private void updatePaintControlsInsets () {
+    if (paintControlsWrap != null) {
+      boolean behindInsets = useEdgeToEdge() || isFromCamera;
+      paintControlsWrap.setBottomInsets(behindInsets ? bottomInnerMargin : 0, behindInsets ? bottomInnerMarginWithoutIme : 0);
     }
   }
 
@@ -7226,45 +7300,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   }
 
   public boolean allowMovingZoomedView () {
-    return mode != MODE_GALLERY || currentSection != SECTION_PAINT || paintType == PaintMode.FREE_MOVEMENT;
-  }
-
-  // Painting process
-
-  private float getBrushScale () {
-    return 1f; // currentCropState != null ? (float) Math.min(currentCropState.getRegionWidth(), currentCropState.getRegionHeight()) : 1f;
-  }
-
-  @Override
-  public void onBrushChanged (ColorPreviewView v) {
-    if (paintView != null) {
-      paintView.getContentWrap().setBrushParameters(v.getBrushColor(), v.getBrushRadius(getBrushScale()));
-    }
-  }
-
-  private boolean undoAllPaintActions () {
-    if (paintView != null && !paintView.getContentWrap().isBusy()) {
-      currentPaintState.undoAllActions();
-      return true;
-    }
-    return false;
-  }
-
-  private void undoLastPaintAction () {
-    if (paintView != null && !paintView.getContentWrap().isBusy()) {
-      currentPaintState.undoLastAction();
-    }
-  }
-
-  private void applyPaintingMode (int mode) {
-    if (paintView != null) {
-      paintView.setPaintingMode(mode);
-    }
-  }
-
-  @Override
-  public void onUndoAvailableStateChanged (PaintState state, boolean isAvailable, int totalActionsCount) {
-    setCanUndo(isAvailable);
+    return mode != MODE_GALLERY || currentSection != SECTION_PAINT;
   }
 
   // etc
@@ -7293,10 +7329,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
         break;
       }
       case SECTION_PAINT: {
-        if (currentPaintState != null) {
-          currentPaintState.removeUndoStateListener(this);
-        }
-        bottomWrap.removeView(paintControlsWrap);
+        contentView.removeView(paintControlsWrap);
         mediaView.getBaseCell().removeView(paintView);
         break;
       }
@@ -7702,7 +7735,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   }
 
   private void updateIconStates (boolean animated) {
-    boolean allowEditState = !Config.MASKS_TEXTS_AVAILABLE || currentSection != SECTION_PAINT;
+    boolean allowEditState = currentSection != SECTION_PAINT;
     adjustOrTextButton.setEdited(allowEditState && hasAppliedFilters(), animated);
     cropOrStickerButton.setEdited(allowEditState && hasAppliedCrop(), animated);
     paintOrMuteButton.setEdited(hasAppliedPaints(), animated);
@@ -8060,11 +8093,15 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   }
 
   private void openMasks () {
-    // TODO
+    if (currentSection == SECTION_PAINT && paintControlsWrap != null) {
+      paintControlsWrap.openStickers();
+    }
   }
 
   private void addText () {
-    // TODO
+    if (currentSection == SECTION_PAINT && paintControlsWrap != null) {
+      paintControlsWrap.addText();
+    }
   }
 
   private boolean toggleCheck () {
@@ -8134,7 +8171,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
         send(v, Td.newSendOptions(), false, false);
       }
     } else if (viewId == R.id.btn_crop) {
-      if (!Config.MASKS_TEXTS_AVAILABLE || currentSection != SECTION_PAINT) {
+      if (currentSection != SECTION_PAINT) {
         if (Config.MODERN_VIDEO_TRANSCODING_ENABLED || !stack.getCurrent().isVideoOrGif()) {
           openCrop();
         } else {
@@ -8248,7 +8285,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
         }, getForcedTheme());
       }
     } else if (viewId == R.id.btn_adjust) {
-      if (!Config.MASKS_TEXTS_AVAILABLE || currentSection != SECTION_PAINT) {
+      if (currentSection != SECTION_PAINT) {
         MediaItem item = stack.getCurrent();
         switch (item.getType()) {
           case MediaItem.TYPE_GALLERY_PHOTO: {
@@ -8270,7 +8307,11 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     } else if (viewId == R.id.btn_paint) {
       switch (stack.getCurrent().getType()) {
         case MediaItem.TYPE_GALLERY_PHOTO: {
-          openPaintCanvas();
+          if (currentSection == SECTION_PAINT && paintControlsWrap != null) {
+            paintControlsWrap.selectDraw();
+          } else {
+            openPaintCanvas();
+          }
           break;
         }
         case MediaItem.TYPE_GALLERY_VIDEO: {
@@ -8278,10 +8319,6 @@ public class MediaViewController extends ViewController<MediaViewController.Args
           break;
         }
       }
-    } else if (viewId == R.id.btn_paintType) {
-      showPaintTypes();
-    } else if (viewId == R.id.paint_undo) {
-      undoLastPaintAction();
     }
   }
 
@@ -9298,7 +9335,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     cropOrStickerButton = new EditButton(context);
     cropOrStickerButton.setOnClickListener(this);
     cropOrStickerButton.setId(R.id.btn_crop);
-    // cropOrStickerButton.setSecondIcon(R.drawable.deproko_baseline_insert_sticker_24);
+    cropOrStickerButton.setSecondIcon(R.drawable.deproko_baseline_insert_sticker_24);
     cropOrStickerButton.setIcon(R.drawable.baseline_crop_rotate_24, false, false);
     cropOrStickerButton.setLayoutParams(new LinearLayout.LayoutParams(Screen.dp(56f), ViewGroup.LayoutParams.MATCH_PARENT));
     editButtons.addView(cropOrStickerButton);
@@ -9458,7 +9495,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     captionPositionButton.setBackgroundResource(R.drawable.bg_btn_header_light);
     captionPositionButton.setId(R.id.btn_captionPosition);
     captionPositionButton.setOnClickListener(v -> toggleCaptionPosition());
-    captionPositionButton.setLayoutParams(FrameLayoutFix.newParams(Screen.dp(55f), Screen.dp(52f), Gravity.RIGHT | Gravity.CENTER_VERTICAL));
+    captionPositionButton.setLayoutParams(FrameLayoutFix.newParams(Screen.dp(55f), Screen.dp(52f), Gravity.RIGHT | Gravity.BOTTOM));
     FrameLayoutFix captionInputWrap = new FrameLayoutFix(context);
     captionInputWrap.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     captionInputWrap.addView(captionView);
@@ -9472,6 +9509,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     captionDoneButton.setColorFilter(0xffffffff);
     captionDoneButton.setAlpha(0f);
     captionDoneButton.setEnabled(false);
+    captionDoneButton.setClickable(false);
     captionDoneButton.setLayoutParams(FrameLayoutFix.newParams(Screen.dp(55f), Screen.dp(52f), Gravity.RIGHT | Gravity.BOTTOM));
 
     captionEmojiButton = new ImageView(context());

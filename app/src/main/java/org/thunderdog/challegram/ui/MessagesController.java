@@ -486,6 +486,14 @@ public class MessagesController extends ViewController<MessagesController.Argume
   }
 
   public void pickDateOrProceed (@NonNull TdApi.MessageSendOptions initialSendOptions, TdlibUi.SimpleSendCallback sendCallback) {
+    pickDateOrProceed(initialSendOptions, null, sendCallback);
+  }
+
+  /**
+   * @param threadText What a new thread with a bot is named after: the sent text or caption, empty
+   *                   for media without one, or null to use the message input.
+   */
+  public void pickDateOrProceed (@NonNull TdApi.MessageSendOptions initialSendOptions, @Nullable String threadText, TdlibUi.SimpleSendCallback sendCallback) {
     if (initialSendOptions.schedulingState == null && areScheduledOnly()) {
       tdlib().ui().showScheduleOptions(this, getChatId(), false, (modifiedSendOptions, disableMarkdown) -> {
         if (!isDestroyed()) {
@@ -493,7 +501,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
         }
       }, null, null);
     } else {
-      runInSendTopic(() -> sendCallback.onSendRequested(initialSendOptions, false));
+      runInSendTopic(threadText, getCurrentReplyId() != null, () -> sendCallback.onSendRequested(initialSendOptions, false));
     }
   }
 
@@ -2382,6 +2390,15 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   @Override
   public void onMoreItemPressed (int id) {
+    if (id == R.id.btn_createTopic) {
+      final long chatId = getChatId();
+      ForumTopicActions.showCreateTopicDialog(this, chatId, info -> {
+        if (isShowingForumTabs(chatId)) {
+          openForumTab(info.forumTopicId, null, null, MessagesManager.HIGHLIGHT_MODE_NONE, null);
+        }
+      });
+      return;
+    }
     if (id == R.id.btn_editOwnMemberTag) {
       tdlib.ui().editChatMemberTag(this, getChatId(), tdlib.myUserId());
       return;
@@ -2973,17 +2990,19 @@ public class MessagesController extends ViewController<MessagesController.Argume
       TGBotStart start = (TGBotStart) item;
 
       if (start.isGame()) {
-        ReplyInfo replyInfo = getCurrentReplyId();
-        TdApi.MessageTopic topicId = getMessageTopicId(replyInfo);
-        TdApi.MessageSendOptions sendOptions = Td.newSendOptions(
-          getInputSuggestedPostInfo(replyInfo),
-          obtainSilentMode()
-        );
-        tdlib.sendMessage(chat.id, topicId, null, sendOptions, new TdApi.InputMessageGame(start.getUserId(), start.getArgument()));
+        runInSendTopic("", false, () -> {
+          ReplyInfo replyInfo = getCurrentReplyId();
+          TdApi.MessageTopic topicId = getMessageTopicId(replyInfo);
+          TdApi.MessageSendOptions sendOptions = Td.newSendOptions(
+            getInputSuggestedPostInfo(replyInfo),
+            obtainSilentMode()
+          );
+          tdlib.sendMessage(chat.id, topicId, null, sendOptions, new TdApi.InputMessageGame(start.getUserId(), start.getArgument()));
+        });
         return;
       } else if (start.useDeepLinking()) {
         if (!ChatId.isUserChat(chat.id) || start.ignoreExplicitUserInteraction()) {
-          tdlib.sendBotStartMessage(start.getUserId(), chat.id, getMessageTopicId(), start.getArgument());
+          sendBotStart(start.getUserId(), start.getArgument());
         } else {
           showActionBotButton(start.getArgument());
         }
@@ -4067,7 +4086,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
           icons.append(R.drawable.baseline_strikethrough_s_24);
 
           ids.append(R.id.btn_monospace);
-          strings.append(R.string.TextFormatMonospace);
+          strings.append(R.string.TextFormatCode);
           icons.append(R.drawable.baseline_code_24);
 
           ids.append(R.id.btn_spoiler);
@@ -4916,6 +4935,11 @@ public class MessagesController extends ViewController<MessagesController.Argume
           ids.append(R.id.btn_botSettings);
           strings.append(R.string.BotSettings);
         }
+      }
+      if (needForumTabs() && tdlib.isPrivateChatWithTopics(chat) && ForumTopicActions.canCreateTopics(tdlib, chat)) {
+        // Bots have no creation tab: a thread is usually started by a message. This one is named.
+        ids.append(R.id.btn_createTopic);
+        strings.append(R.string.NewTopic);
       }
     }
 
@@ -6759,7 +6783,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
         long chatId = getChatId();
         Runnable after = () -> {
           if (!isDestroyed() && getChatId() == chatId) {
-            tdlib.sendBotStartMessage(tdlib.chatUserId(chatId), chat.id, getMessageTopicId(), botStartArgument);
+            sendBotStart(tdlib.chatUserId(chatId), botStartArgument);
             botStartArgument = null;
             hideActionButton();
           }
@@ -7349,6 +7373,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
       UI.post(forumTabRevealTimeout, FORUM_TAB_REVEAL_TIMEOUT);
     }
 
+    updateInputHint(); // The first tab of a chat with a bot may have its own hint.
     if (inputSent && isSendingText && inputView != null) {
       // The input is still locked until the message is sent: lock the empty input of this tab.
       inputView.setInputBlocked(true);
@@ -7427,7 +7452,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   // New threads in chats with bots
 
   private @Nullable TdApi.MessageTopic sendTopicOverride;
-  private boolean isCreatingBotThread;
+  private boolean isCreatingBotThread, isSendingWithoutBotThread;
   private final List<Runnable> pendingBotThreadSends = new ArrayList<>();
 
   /** The first tab of a chat with a bot that lets users start threads: messages sent there start one. */
@@ -7435,13 +7460,43 @@ public class MessagesController extends ViewController<MessagesController.Argume
     return needForumTabs() && messageTopicId == null && tdlib.startsTopicsWithMessages(chat);
   }
 
+  /** The first tab of a chat with a bot that keeps threads to itself: messages sent there have none. */
+  public boolean isOffThreadBotTab () {
+    return needForumTabs() && messageTopicId == null && tdlib.isPrivateChatWithTopics(chat) &&
+      !tdlib.startsTopicsWithMessages(chat);
+  }
+
+  /** Whether a message sent now, that may reply to the shown reply, first needs a new thread. */
+  private boolean needsNewBotThread (boolean allowReply) {
+    return sendTopicOverride == null && !isSendingWithoutBotThread && isNewBotThreadTab() && !isEditingMessage() &&
+      !(allowReply && getCurrentReplyId() != null);
+  }
+
+  private void sendBotStart (long botUserId, @Nullable String parameter) {
+    final long chatId = getChatId();
+    String command = "/start" + (StringUtils.isEmpty(parameter) ? "" : " " + parameter);
+    runInSendTopic(command, false, () ->
+      tdlib.sendBotStartMessage(botUserId, chatId, getMessageTopicId(), parameter)
+    );
+  }
+
+  /** Runs a send request of media captioned with the message input in the topic it belongs to. */
+  public void runMediaInSendTopic (Runnable send) {
+    runInSendTopic(inputView != null ? inputView.getInput() : "", getCurrentReplyId() != null, send);
+  }
+
   /**
    * Runs a send request in the topic it belongs to. In the new thread tab of a chat with a bot,
-   * the thread is created first, named after the message as other apps do, and then shown.
-   * Replies always stay in the topic of their message.
+   * any message that isn't a reply, commands included, first creates a thread named after it,
+   * as the official app does, then goes there and the thread is shown.
+   * Replies always stay in the topic of their message. Nested calls run right away.
+   *
+   * @param threadText The sent text or caption, empty for media without one, or null to use the
+   *                   message input.
+   * @param isReply The message replies to another one.
    */
-  public void runInSendTopic (Runnable send) {
-    if (!isNewBotThreadTab() || isEditingMessage() || getCurrentReplyId() != null) {
+  public void runInSendTopic (@Nullable String threadText, boolean isReply, Runnable send) {
+    if (sendTopicOverride != null || isSendingWithoutBotThread || isReply || !isNewBotThreadTab() || isEditingMessage()) {
       send.run();
       return;
     }
@@ -7452,12 +7507,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
     isCreatingBotThread = true;
     setIsSendingText(true); // Prevents sending the same input twice while the thread is created.
     final long chatId = chat.id;
-    String name = inputView != null ? inputView.getInput().trim() : "";
-    if (name.isEmpty()) {
-      name = Lang.getString(hasAttachedFiles() ? R.string.BotNewChatMedia : R.string.BotNewChat);
-    } else if (name.length() > 32) {
-      name = name.substring(0, 32).trim() + "\u2026";
-    }
+    String text = threadText != null ? threadText : inputView != null ? inputView.getInput() : "";
+    String name = ForumTopicActions.botThreadName(text, threadText != null || hasAttachedFiles());
     // The name is implicit: the bot may rename the thread once it knows what it's about.
     tdlib.send(new TdApi.CreateForumTopic(chatId, name, true, new TdApi.ForumTopicIcon(ForumTopicActions.randomTopicColor(), 0)), (info, error) -> tdlib.ui().post(() -> {
       isCreatingBotThread = false;
@@ -7470,8 +7521,13 @@ public class MessagesController extends ViewController<MessagesController.Argume
       if (error != null) {
         // Send without a thread rather than lose the message, as other apps do.
         UI.showError(error);
-        for (Runnable pending : sends) {
-          pending.run();
+        isSendingWithoutBotThread = true;
+        try {
+          for (Runnable pending : sends) {
+            pending.run();
+          }
+        } finally {
+          isSendingWithoutBotThread = false;
         }
         return;
       }
@@ -8527,7 +8583,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
             editContext.localPickedFile.imageGalleryFile.setCaption(newText);
             Media.instance().post(() -> {
               // FIXME: hasSpoiler
-              TdApi.InputMessageContent content = TD.toContent(tdlib, editContext.localPickedFile.imageGalleryFile, false, false, newShowCaptionAboveMedia, false, isSecretChat());
+              TdApi.InputMessageContent content = TD.toContent(tdlib, editContext.message.chatId, editContext.localPickedFile.imageGalleryFile, false, editContext.message.mediaAlbumId != 0, false, newShowCaptionAboveMedia, false, isSecretChat());
               UI.post(() -> tdlib.editMessageMedia(editContext.message.chatId, editContext.message.id, content, editContext.localPickedFile));
             });
           } else {
@@ -8955,7 +9011,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   @Override
   public void onCommandPressed (String command) {
-    pickDateOrProceed(Td.newSendOptions(), (sendOptions, disableMarkdown) ->
+    pickDateOrProceed(Td.newSendOptions(), command, (sendOptions, disableMarkdown) ->
       sendText(command, false, true, false, sendOptions)
     );
   }
@@ -9738,7 +9794,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
       return;
     }
     currentSwitchPmButton = button;
-    tdlib.sendBotStartMessage(button.getUserId(), getChatId(), getMessageTopicId(), button.botStartParameter());
+    sendBotStart(button.getUserId(), button.botStartParameter());
   }
 
   public void switchBackToSourcePmIfNeeded (TdApi.InlineKeyboardButtonTypeSwitchInline button) {
@@ -9773,7 +9829,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
     if (openInlineWebApp(button)) {
       return;
     }
-    tdlib.sendBotStartMessage(button.getUserId(), getChatId(), getMessageTopicId(), button.botStartParameter());
+    sendBotStart(button.getUserId(), button.botStartParameter());
     inputView.setText("");
   }
 
@@ -10244,7 +10300,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
         emojiLayout.setLayoutParams(FrameLayoutFix.newParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         bottomWrap.addView(emojiKeyboardFrameLayout);
       }
-      emojiKeyboardFrameLayout.setVisible(true);
+      // The keyboard or command list leaves the panel's space, so only slide in from nothing.
+      emojiKeyboardFrameLayout.setVisible(true, !commandsShown && !getKeyboardState());
 
       // updateButtonsY();
 
@@ -10312,10 +10369,12 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   private void closeEmojiKeyboard (boolean byKeyboardOpen) {
     if (emojiShown) {
+      boolean restoreKeyboard = emojiState && isFocused() && !byKeyboardOpen;
       if (emojiKeyboardFrameLayout != null) {
-        emojiKeyboardFrameLayout.setVisible(false);
+        // The keyboard takes the panel's place, so only slide the panel away when nothing does.
+        emojiKeyboardFrameLayout.setVisible(false, !restoreKeyboard && !byKeyboardOpen);
       }
-      if (emojiState && isFocused() && !byKeyboardOpen) {
+      if (restoreKeyboard) {
         emojiKeyboardFrameLayout.showKeyboard(inputView);
       }
       setEmojiShown(false, true);
@@ -10705,7 +10764,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   private boolean sendContent (View view, @RightId int rightId, int defaultRes, int specificRes, int specificUntilRes, Future<ReplyInfo> replyToFuture, TdApi.MessageSendOptions initialSendOptions, Future<TdApi.InputMessageContent> content) {
     if (showSlowModeRestriction(view, initialSendOptions) || showRestriction(view, rightId, defaultRes, specificRes, specificUntilRes))
       return false;
-    pickDateOrProceed(initialSendOptions, (modifiedSendOptions, disableMarkdown) -> {
+    pickDateOrProceed(initialSendOptions, "", (modifiedSendOptions, disableMarkdown) -> {
       ReplyInfo replyInfo = replyToFuture != null ? replyToFuture.getValue() : null;
       TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;
       TdApi.MessageTopic topicId = getMessageTopicId(replyInfo);
@@ -11238,7 +11297,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   }
 
   public void sendCommand (InlineResultCommand command) {
-    pickDateOrProceed(Td.newSendOptions(), (sendOptions, disableMarkdown) -> {
+    pickDateOrProceed(Td.newSendOptions(), command.getCommand(), (sendOptions, disableMarkdown) -> {
       if (ChatId.isUserChat(getChatId()) || command.getUsername() == null) {
         sendText(command.getCommand(), true, true, false, sendOptions);
       } else {
@@ -11248,7 +11307,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   }
 
   public void sendCommand (String command, String username) {
-    pickDateOrProceed(Td.newSendOptions(), (sendOptions, disableMarkdown) -> {
+    pickDateOrProceed(Td.newSendOptions(), command, (sendOptions, disableMarkdown) -> {
       if (ChatId.isPrivate(getChatId()) || username == null || command.contains("@")) {
         if (actionShowing && actionMode == ACTION_BOT_START) {
           hideActionButton();
@@ -11278,6 +11337,10 @@ public class MessagesController extends ViewController<MessagesController.Argume
   @SuppressWarnings("unchecked")
   private void sendText (TdApi.FormattedText msg, boolean clearInput, boolean allowDice, boolean allowReply, boolean allowLinkPreview, TdApi.MessageSendOptions initialSendOptions) {
     if ((Td.isEmpty(msg) && !(clearInput && inputView != null && inputView.getText().length() > 0)) || (isSendingText && clearInput)) {
+      return;
+    }
+    if (needsNewBotThread(allowReply)) {
+      runInSendTopic(msg.text, false, () -> sendText(msg, clearInput, allowDice, allowReply, allowLinkPreview, initialSendOptions));
       return;
     }
     if (!hasSendBasicMessagePermission()) {
@@ -11549,7 +11612,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   public void sendContact (TdApi.User user, boolean allowReply, TdApi.MessageSendOptions initialSendOptions) {
     if (hasSendMessagePermission(RightId.SEND_BASIC_MESSAGES)) {
-      pickDateOrProceed(initialSendOptions, (modifiedSendOptions, disableMarkdown) -> {
+      pickDateOrProceed(initialSendOptions, "", (modifiedSendOptions, disableMarkdown) -> {
         ReplyInfo replyInfo = allowReply ? obtainReplyTo() : null;
         TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;
         TdApi.MessageTopic topicId = getMessageTopicId(replyInfo);
@@ -11573,7 +11636,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
     if (hasSendMessagePermission(RightId.SEND_BASIC_MESSAGES)) {
       TdApi.User user = tdlib.myUser();
       if (user != null) {
-        pickDateOrProceed(Td.newSendOptions(), (modifiedSendOptions, disableMarkdown) -> {
+        pickDateOrProceed(Td.newSendOptions(), "", (modifiedSendOptions, disableMarkdown) -> {
           TdApi.InputMessageReplyTo replyTo = forceReplyTo != null ? forceReplyTo.toInputMessageReply() : null;
           TdApi.MessageTopic topicId = getMessageTopicId(forceReplyTo);
           TdApi.MessageSendOptions sendOptions = Td.newSendOptions(
@@ -11591,7 +11654,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   public void send (TdApi.InputMessageContent content, boolean allowReply, TdApi.MessageSendOptions initialSendOptions, RunnableData<TdApi.Message> after) {
     if (tdlib().getRestrictionText(chat, content) == null) {
-      pickDateOrProceed(initialSendOptions, (modifiedSendOptions, disableMarkdown) -> {
+      TdApi.FormattedText text = Td.textOrCaption(content);
+      pickDateOrProceed(initialSendOptions, text != null ? text.text : "", (modifiedSendOptions, disableMarkdown) -> {
         ReplyInfo replyInfo = allowReply ? obtainReplyTo() : null;
         TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;
         TdApi.MessageTopic topicId = getMessageTopicId(replyInfo);
@@ -11607,7 +11671,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   public void sendInlineQueryResult (long inlineQueryId, String id, boolean allowReply, boolean clearInput, TdApi.MessageSendOptions initialSendOptions) {
     if (hasSendMessagePermission(RightId.SEND_OTHER_MESSAGES)) {
-      pickDateOrProceed(initialSendOptions, (modifiedSendOptions, disableMarkdown) -> {
+      pickDateOrProceed(initialSendOptions, "", (modifiedSendOptions, disableMarkdown) -> {
         ReplyInfo replyInfo = allowReply ? obtainReplyTo() : null;
         TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;
         TdApi.MessageTopic topicId = getMessageTopicId(replyInfo);
@@ -11627,7 +11691,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   public void sendAudio (TdApi.Audio audio, boolean allowReply) {
     if (hasSendMessagePermission(RightId.SEND_AUDIO)) {
-      pickDateOrProceed(Td.newSendOptions(), (modifiedSendOptions, disableMarkdown) -> {
+      pickDateOrProceed(Td.newSendOptions(), "", (modifiedSendOptions, disableMarkdown) -> {
         ReplyInfo replyInfo = allowReply ? obtainReplyTo() : null;
         TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;
         TdApi.MessageTopic topicId = getMessageTopicId(replyInfo);
@@ -11646,6 +11710,12 @@ public class MessagesController extends ViewController<MessagesController.Argume
   }
 
   public void sendMusic (View view, List<MediaBottomFilesController.MusicEntry> musicFiles, boolean needGroupMedia, boolean allowReply, @Nullable TdApi.FormattedText lastFileCaption, TdApi.MessageSendOptions initialSendOptions) {
+    if (needsNewBotThread(allowReply)) {
+      runInSendTopic(lastFileCaption != null ? lastFileCaption.text : "", false, () ->
+        sendMusic(view, musicFiles, needGroupMedia, allowReply, lastFileCaption, initialSendOptions)
+      );
+      return;
+    }
     ReplyInfo replyInfo = allowReply ? getCurrentReplyId() : null;
     List<TdApi.Function<?>> functions = getSendMusicFunctions(view, musicFiles, needGroupMedia, allowReply, lastFileCaption, initialSendOptions);
     if (functions == null) {
@@ -11683,6 +11753,11 @@ public class MessagesController extends ViewController<MessagesController.Argume
   }
 
   public void forwardMessage (TdApi.Message message) { // TODO remove all related to Forward stuff to replace with ShareLayout
+    if (needsNewBotThread(true)) {
+      TdApi.FormattedText text = Td.textOrCaption(message.content);
+      runInSendTopic(text != null ? text.text : "", false, () -> forwardMessage(message));
+      return;
+    }
     if (tdlib.getRestrictionText(chat, message) == null) {
       ReplyInfo replyInfo = getCurrentReplyId();
       TdApi.MessageTopic topicId = getMessageTopicId(replyInfo);
@@ -11920,6 +11995,12 @@ public class MessagesController extends ViewController<MessagesController.Argume
     boolean allowReply,
     TdApi.MessageSendOptions initialSendOptions
   ) {
+    if (needsNewBotThread(allowReply)) {
+      runInSendTopic("", false, () ->
+        sendFiles(view, paths, musicFiles, needGroupMedia, allowReply, initialSendOptions)
+      );
+      return;
+    }
     final boolean hasMusic = musicFiles != null && !musicFiles.isEmpty();
     final List<TdApi.Function<?>> musicFunctions = !hasMusic ? null :
       getSendMusicFunctions(view, musicFiles, needGroupMedia, false, null, initialSendOptions);
@@ -12062,6 +12143,10 @@ public class MessagesController extends ViewController<MessagesController.Argume
     if (StringUtils.isEmpty(path)) {
       return;
     }
+    if (needsNewBotThread(allowReply)) {
+      runInSendTopic("", false, () -> sendPhotoCompressed(path, selfDestructType, allowReply));
+      return;
+    }
     if (path != null) {
       final long chatId = chat.id;
       ReplyInfo replyInfo = allowReply ? obtainReplyTo() : null;
@@ -12100,6 +12185,14 @@ public class MessagesController extends ViewController<MessagesController.Argume
     }
 
     // TODO check RightId.SEND_PHOTOS / RightId.SEND_VIDEOS
+
+    if (needsNewBotThread(true)) {
+      TdApi.FormattedText caption = files[0].getCaption(false, false);
+      runInSendTopic(caption != null ? caption.text : "", false, () ->
+        sendPhotosAndVideosCompressed(files, needGroupMedia, modifiedSendOptions, disableMarkdown, asFiles, showCaptionAboveMedia, hasSpoiler)
+      );
+      return true;
+    }
 
     final long chatId = chat.id;
     ReplyInfo replyInfo = obtainReplyTo();
@@ -12162,26 +12255,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
             content = tdlib.filegen().createThumbnail(new TdApi.InputMessageVideo(new TdApi.InputVideo(inputVideo, null, null, 0, null, file.getVideoDuration(true), width, height, U.canStreamVideo(inputVideo)), caption, captionAboveMedia, file.getSelfDestructType(), hasSpoiler), isSecretChat);
           }
         } else {
-          int[] size = new int[2];
-          file.getOutputSize(size);
-
-          final int width = size[0];
-          final int height = size[1];
-
-          final TdApi.InputFile inputFile;
-          if (asFiles && PhotoGenerationInfo.isEmpty(file)) {
-            inputFile = TD.createInputFile(file.getFilePath());
-          } else {
-            inputFile = PhotoGenerationInfo.newFile(file);
-          }
-
-          TdApi.FormattedText caption = file.getCaption(true, !disableMarkdown);
-
-          if (asFiles) {
-            content = tdlib.filegen().createThumbnail(new TdApi.InputMessageDocument(new TdApi.InputDocument(inputFile, null, false), caption), isSecretChat);
-          } else {
-            content = tdlib.filegen().createThumbnail(new TdApi.InputMessagePhoto(new TdApi.InputPhoto(inputFile, null, null, null, width, height), caption, captionAboveMedia, file.getSelfDestructType(), hasSpoiler), isSecretChat);
-          }
+          boolean grouped = needGroupMedia && files.length > 1;
+          content = TD.toPhotoContent(tdlib, chatId, file, asFiles, grouped, file.getCaption(true, !disableMarkdown), captionAboveMedia, hasSpoiler, isSecretChat);
         }
         inputContent[i] = content;
         i++;

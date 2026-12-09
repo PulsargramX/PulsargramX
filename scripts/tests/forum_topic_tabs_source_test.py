@@ -59,16 +59,37 @@ class ForumTopicTabsSourceTest(unittest.TestCase):
 
     def test_bot_threads_start_with_their_first_message(self) -> None:
         controller = read(UI + "MessagesController.java")
-        pick = java_method(controller, "public void pickDateOrProceed (@NonNull TdApi.MessageSendOptions")
-        self.assertIn("runInSendTopic(", pick)
-        run = java_method(controller, "public void runInSendTopic (Runnable send)")
-        self.assertIn("getCurrentReplyId() != null", run)
+        pick = java_method(controller, "public void pickDateOrProceed (@NonNull TdApi.MessageSendOptions initialSendOptions, @Nullable String threadText")
+        self.assertIn("runInSendTopic(threadText, getCurrentReplyId() != null,", pick)
+        run = java_method(controller, "public void runInSendTopic (@Nullable String threadText, boolean isReply, Runnable send)")
+        self.assertIn("sendTopicOverride != null || isSendingWithoutBotThread || isReply", run)
         self.assertIn("new TdApi.CreateForumTopic(chatId, name, true,", run)
         self.assertIn("sendTopicOverride = new TdApi.MessageTopicForum(info.forumTopicId);", run)
         self.assertIn("sendTopicOverride = null;", run)
+        # A failed thread creation sends without one, once, instead of retrying forever.
+        self.assertIn("isSendingWithoutBotThread = true;", run)
         self.assertIn("sendTopicOverride", java_method(controller, "public final TdApi.MessageTopic getMessageTopicId ()"))
         media = read("app/src/main/java/org/thunderdog/challegram/component/attach/MediaLayout.java")
-        self.assertIn("target.runInSendTopic(", java_method(media, "public void pickDateOrProceed ("))
+        self.assertIn("target.runMediaInSendTopic(", java_method(media, "public void pickDateOrProceed ("))
+
+        # Sends that don't pass through pickDateOrProceed start threads too: typed or tapped
+        # commands, the bot's start, photos from the camera or viewer, pasted images, forwards.
+        self.assertIn("needsNewBotThread(allowReply)", java_method(controller,
+          "private void sendText (TdApi.FormattedText msg, boolean clearInput"))
+        self.assertIn("pickDateOrProceed(Td.newSendOptions(), command, ", java_method(controller,
+          "public void onCommandPressed (String command)"))
+        self.assertIn("runInSendTopic(command, false,", java_method(controller,
+          "private void sendBotStart (long botUserId"))
+        self.assertIn("needsNewBotThread(true)", java_method(controller,
+          "public boolean sendPhotosAndVideosCompressed ("))
+        self.assertIn("needsNewBotThread(allowReply)", java_method(controller,
+          "public void sendPhotoCompressed ("))
+        self.assertIn("needsNewBotThread(true)", java_method(controller,
+          "public void forwardMessage (TdApi.Message message)"))
+        self.assertNotIn("tdlib.sendBotStartMessage(", controller.replace(
+          java_method(controller, "private void sendBotStart (long botUserId"), ""))
+        input_view = read(CHAT + "InputView.java")
+        self.assertIn('controller.runInSendTopic("", replyInfo != null,', input_view)
 
         tabs = read(CHAT + "ForumTopicTabsView.java")
         rebuild = java_method(tabs, "private void rebuild (boolean animated)")
@@ -77,6 +98,33 @@ class ForumTopicTabsSourceTest(unittest.TestCase):
         self.assertIn("new Tab(Tab.TYPE_ALL, null, false)", rebuild)
         self.assertNotIn("TYPE_NEW_THREAD", tabs)
         self.assertIn("!isBot && ForumTopicActions.canCreateTopics", rebuild)
+
+    def test_bot_threads_follow_the_official_app(self) -> None:
+        controller = read(UI + "MessagesController.java")
+        # Bots that keep threads to themselves take messages from "All" off thread.
+        off = java_method(controller, "public boolean isOffThreadBotTab ()")
+        self.assertIn("!tdlib.startsTopicsWithMessages(chat)", off)
+        hint = java_method(read(CHAT + "InputView.java"), "public void updateMessageHint (")
+        self.assertIn("controller.isOffThreadBotTab()", hint)
+        self.assertIn("R.string.SendBotNoThread", hint)
+        # A named thread can still be started from the menu.
+        self.assertIn("R.id.btn_createTopic", java_method(controller, "public void onMoreItemPressed (int id)"))
+
+        actions = read(UI + "ForumTopicActions.java")
+        name = java_method(actions, "public static String botThreadName (")
+        self.assertIn("BOT_THREAD_NAME_LENGTH", name)
+        self.assertIn("R.string.BotNewChatMedia", name)
+
+        # Sharing to a bot can start a thread, or go off thread, as in the official app.
+        picker = read(UI + "TopicPickerController.java")
+        self.assertIn("R.string.ShareSendToNewTopic", picker)
+        self.assertIn("R.string.ShareSendToOffTopic", picker)
+        self.assertIn("page.onTopicClick(null)", picker)
+        share = read(UI + "ShareController.java")
+        send = java_method(share, "private void sendMessages (boolean forceGoToChat, boolean isSingleTap, @Nullable TdApi.MessageSendOptions finalSendOptions, boolean hideAuthor")
+        self.assertIn("ForumTopicActions.createBotThread(", send)
+        self.assertIn("setMessageTopic(function, topic);", send)
+        self.assertIn("knownTopics.isEmpty()", share)
 
     def test_all_tab_separates_topics(self) -> None:
         controller = read(UI + "MessagesController.java")

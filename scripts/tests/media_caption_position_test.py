@@ -45,9 +45,16 @@ class MediaCaptionPositionTest(unittest.TestCase):
             "private boolean canMoveCaption ()", "private boolean isCaptionAboveMediaForSending ()",
             "private void toggleCaptionPosition ()", "private void checkCaptionButtonsY ()",
             "private int getTopCaptionMargin ()", "private void setTopOffset (int topOffset)",
-            "private void updateCaptionLayout ()", "private void checkBottomWrapY ()")
+            "private void updateCaptionLayout ()", "private void checkBottomWrapY ()",
+            "int getMediaViewportHeight (")
             .replace("View captionControl", "Control captionControl")
             .replace("View control", "Control control").replace("new View[]", "new Control[]"))
+        dispatch = methods("mediaview/MediaViewController.java", "public void dispatchSystemInsets (")
+        inset_start = dispatch.index("    mediaImeMargin = ")
+        inset_end = dispatch.index("\n", inset_start)
+        source = source.replace("PREVIEW_IME_MARGIN", dispatch[inset_start:inset_end])
+        source = source.replace("MEDIA_LAYOUT_METHOD", methods("mediaview/MediaView.java",
+            "public void layoutCells ()"))
         receiver = methods("mediaview/MediaViewController.java", "private LinearLayout buildReceiverRowView (")
         receiver_layout = receiver[receiver.index("    FrameLayoutFix.LayoutParams fp ="):
                                    receiver.index("    LinearLayout receiverView =")]
@@ -81,11 +88,20 @@ class MediaCaptionPositionTest(unittest.TestCase):
     def test_preview_toggle_and_keyboard_position(self):
         self.run_case("preview")
 
+    def test_media_stays_centered_through_keyboard_transitions(self):
+        self.run_case("media_center")
+
     def test_picker_caption_clears_header_controls(self):
         self.run_case("picker_header")
 
 
 class CaptionPositionWiringTest(unittest.TestCase):
+    def test_hidden_confirm_tick_leaves_caption_arrow_clickable(self):
+        gallery = methods("mediaview/MediaViewController.java", "private List<View> createViewGalleryMode (")
+        self.assertIn("captionDoneButton.setClickable(false)", gallery)
+        edit_state = methods("mediaview/MediaViewController.java", "private void setInCaption (boolean inCaption)")
+        self.assertIn("captionDoneButton.setClickable(inCaption)", edit_state)
+
     def test_resources_and_send_paths(self):
         resources = ET.parse(ROOT / "app/src/main/res/values/strings.xml").getroot()
         strings = {item.get("name"): item.text for item in resources.findall("string")}
@@ -394,10 +410,18 @@ public class CaptionPositionTest {
     int measureBottomWrapHeight() {return 56;}
     float getKeyboardOffset() {return 80;}
     Control captionWrapView = new Control(), captionEmojiButton = new Control(), captionDoneButton = new Control();
+    Control captionPositionButton = new Control();
     Control bottomWrap = new Control(), keyboardFrameLayout = new Control(), headerView;
     Control thumbsRecyclerView, bottomSpace, receiverView, checkView, counterView, othersView;
     Object contentView = new Object();
     int topOffset;
+    int mediaImeMargin;
+    void applyBottomInsets(int popupMargin, int systemBarInset) {
+      record Inset(int bottom) {}
+      Inset legacyInsets = new Inset(popupMargin);
+      Inset insetsWithoutIme = new Inset(systemBarInset);
+      PREVIEW_IME_MARGIN
+    }
     Preview() {
       captionWrapView.parent = bottomWrap;
       keyboardFrameLayout.parent = bottomWrap;
@@ -409,6 +433,40 @@ public class CaptionPositionTest {
     }
     PREVIEW_METHODS
   }
+  static class MediaCell {
+    int height;
+    void layoutCell(int padding, int left, int top, int right, int bottom, int width, int height) {
+      this.height = height;
+    }
+  }
+  static class MediaLayout {
+    Preview boundController = new Preview();
+    int paddingHorizontal, offsetLeft, offsetTop, offsetRight, offsetBottom;
+    int currentWidth = 400, currentHeight;
+    MediaCell baseCell = new MediaCell(), previewCell = new MediaCell();
+    MEDIA_LAYOUT_METHOD
+  }
+  static void mediaCenterTests() {
+    for (boolean edgeToEdge : new boolean[]{true, false}) {
+      MediaLayout media = new MediaLayout();
+      int systemBarInset = 24;
+      int editorHeight = edgeToEdge ? 800 : 800 - systemBarInset;
+      for (int keyboardInset : new int[]{24, 140, 300, 140, 24}) {
+        int appliedMargin = edgeToEdge ? 0 : keyboardInset;
+        media.boundController.applyBottomInsets(appliedMargin, systemBarInset);
+        media.currentHeight = 800 - appliedMargin;
+        media.layoutCells();
+        check(media.baseCell.height == editorHeight && media.previewCell.height == editorHeight,
+          "Both previews use the same editor height throughout the keyboard animation");
+      }
+    }
+    MediaLayout viewer = new MediaLayout();
+    viewer.boundController.mode = 0;
+    viewer.boundController.applyBottomInsets(300, 24);
+    viewer.currentHeight = 500;
+    viewer.layoutCells();
+    check(viewer.baseCell.height == 500, "Other media viewers use their measured height");
+  }
   static void previewTests() {
     Preview p = new Preview(); p.bottomWrap.y = -80;
     p.toggleCaptionPosition();
@@ -417,11 +475,15 @@ public class CaptionPositionTest {
       "Caption editor moves above media");
     check(p.captionWrapView.y == 80 && p.captionDoneButton.y == 80 && p.captionEmojiButton.y == 80,
       "Top caption and its controls compensate keyboard animation together");
+    check(p.captionPositionButton.params.gravity == p.captionDoneButton.params.gravity &&
+      p.captionPositionButton.params.topMargin == 0, "Arrow aligns with the tick at the top of a multiline caption");
     check(p.captionWrapView.params.bottomMargin == 0, "Top caption is independent of video controls");
     p.toggleCaptionPosition();
     check(!p.above && p.captionWrapView.params.topMargin == 0 && p.captionWrapView.y == -250 &&
       (p.captionWrapView.params.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM,
       "Move down restores bottom editor above keyboard");
+    check(p.captionPositionButton.params.gravity == p.captionDoneButton.params.gravity,
+      "Arrow aligns with the tick at the bottom of a multiline caption");
     check(p.needVideoMargin && p.captionWrapView.params.bottomMargin == 56, "Restore video control spacing when moving down");
     p.receiverChatId = -1; p.toggleCaptionPosition(); check(!p.above, "Secret chats cannot enable placement");
     p.receiverChatId = 1; p.profile = true; p.toggleCaptionPosition(); check(!p.above, "Profile photo editor has no caption placement");
@@ -479,6 +541,7 @@ public class CaptionPositionTest {
       case "albums": albumTests(); break;
       case "layout": layoutTests(); break;
       case "preview": previewTests(); break;
+      case "media_center": mediaCenterTests(); break;
       case "picker_header": pickerHeaderTests(); break;
     }
   }

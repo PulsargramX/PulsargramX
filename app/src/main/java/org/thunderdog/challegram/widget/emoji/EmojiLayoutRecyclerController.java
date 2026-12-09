@@ -641,6 +641,11 @@ public class EmojiLayoutRecyclerController extends ViewController<EmojiLayoutRec
   }
 
   @Override
+  public boolean needShowButtons () {
+    return callbacks == null || callbacks.allowSendFromPreview();
+  }
+
+  @Override
   public int getStickersListTop () {
     return Views.getLocationInWindow(recyclerView)[1];
   }
@@ -1075,5 +1080,6 @@ public class EmojiLayoutRecyclerController extends ViewController<EmojiLayoutRec
 
     boolean isAnimatedEmojiOnly ();
     float getHeaderHideFactor ();
+    default boolean allowSendFromPreview () { return true; }
   }
 }

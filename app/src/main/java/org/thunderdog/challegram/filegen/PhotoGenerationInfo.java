@@ -20,7 +20,10 @@ import android.graphics.BitmapRegionDecoder;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.os.Build;
+
+import androidx.annotation.Nullable;
 
 import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.BuildConfig;
@@ -48,10 +51,37 @@ public class PhotoGenerationInfo extends GenerationInfo {
   private PaintState paintState;
   private int resolutionLimit;
   private boolean allowTransparency;
+  private boolean paintStateMissing;
+  private final boolean animated;
+
+  private int layerEnd = Integer.MAX_VALUE;
+  private @Nullable Matrix paintMatrix;
+  private int paintX, paintY, paintWidth, paintHeight;
 
   public PhotoGenerationInfo (long generationId, String originalPath, String destinationPath, String conversion) {
     super(generationId, originalPath, destinationPath, conversion, false);
-    parseConversion(conversion.substring(GenerationInfo.TYPE_PHOTO.length()));
+    this.animated = conversion.startsWith(GenerationInfo.TYPE_ANIMATED_PHOTO);
+    parseConversion(conversion.substring(animated ? GenerationInfo.TYPE_ANIMATED_PHOTO.length() : GenerationInfo.TYPE_PHOTO.length()));
+  }
+
+  /** Limits {@link #process} to the layers below {@code layerEnd}; the rest are drawn with {@link #drawLayers}. */
+  public void setLayerLimit (int layerEnd) {
+    this.layerEnd = layerEnd;
+  }
+
+  /**
+   * Draws layers onto a bitmap returned by {@link #process}, in its coordinates.
+   *
+   * @throws PaintState.RenderException when a layer cannot be rendered
+   */
+  public void drawLayers (Canvas c, int layerStart, int layerEnd) {
+    if (paintState == null || paintMatrix == null) {
+      throw new PaintState.RenderException("Layers are not positioned");
+    }
+    int saveCount = c.save();
+    c.concat(paintMatrix);
+    paintState.drawLayers(c, paintX, paintY, paintWidth, paintHeight, layerStart, layerEnd, true);
+    c.restoreToCount(saveCount);
   }
 
   public boolean isEdited () {
@@ -76,6 +106,12 @@ public class PhotoGenerationInfo extends GenerationInfo {
         switch (type) {
           case "p": {
             paintState = PaintState.parse(data);
+            // Never fall back to the unedited image: drawings may hide private content.
+            paintStateMissing = !StringUtils.isEmpty(data) && paintState == null;
+            if (paintState != null) {
+              // The parsed state can be the one shown on screen, where animated layers change frames.
+              paintState = new PaintState(paintState);
+            }
             break;
           }
           case "l": {
@@ -109,6 +145,11 @@ public class PhotoGenerationInfo extends GenerationInfo {
 
   public PaintState getPaintState () {
     return paintState != null && !paintState.isEmpty() ? paintState : null;
+  }
+
+  /** True when the conversion references drawings or layers that can no longer be read. */
+  public boolean isPaintStateMissing () {
+    return paintStateMissing;
   }
 
   public boolean needSpecialProcessing (boolean needRotate) {
@@ -227,8 +268,13 @@ public class PhotoGenerationInfo extends GenerationInfo {
     }
   }
 
-  private void drawPaintState (Canvas c, int bitmapWidth, int bitmapHeight) {
+  private void drawPaintState (Canvas c, @Nullable Matrix canvasMatrix, Bitmap source, boolean mirrorHorizontally, boolean mirrorVertically) {
     if (paintState != null) {
+      paintMatrix = canvasMatrix != null ? new Matrix(canvasMatrix) : new Matrix();
+      final int bitmapWidth = source.getWidth();
+      final int bitmapHeight = source.getHeight();
+      // The source bitmap is drawn at (0, 0); with region decoding it is only a part of the image.
+      PaintState.Source paintSource = new PaintState.Source(source, 0, 0, bitmapWidth, bitmapHeight, mirrorHorizontally, mirrorVertically);
       if (regionDecoderState == REGION_OK) {
         float scaleX = (float) bitmapWidth / (float) regionRect.width();
         float scaleY = (float) bitmapHeight / (float) regionRect.height();
@@ -238,11 +284,19 @@ public class PhotoGenerationInfo extends GenerationInfo {
         int left = (int) ((float) regionRect.left * scaleX);
         int top = (int) ((float) regionRect.top * scaleY);
 
-        paintState.draw(c, -left, -top, baseWidth, baseHeight);
+        setPaintBounds(-left, -top, baseWidth, baseHeight);
       } else {
-        paintState.draw(c, 0,0, bitmapWidth, bitmapHeight);
+        setPaintBounds(0, 0, bitmapWidth, bitmapHeight);
       }
+      paintState.draw(c, paintX, paintY, paintWidth, paintHeight, paintSource, true, layerEnd);
     }
+  }
+
+  private void setPaintBounds (int x, int y, int width, int height) {
+    this.paintX = x;
+    this.paintY = y;
+    this.paintWidth = width;
+    this.paintHeight = height;
   }
 
   public Bitmap process (Bitmap source, boolean needRotate) {
@@ -293,12 +347,17 @@ public class PhotoGenerationInfo extends GenerationInfo {
 
         Bitmap rotated = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(rotated);
+        Matrix canvasMatrix = new Matrix();
         if (preRotate != 0f) {
           c.rotate(preRotate, w / 2, h / 2);
+          canvasMatrix.preRotate(preRotate, w / 2, h / 2);
         }
         if (scale != 1f) {
           c.scale(scale, scale, w / 2, h / 2);
+          canvasMatrix.preScale(scale, scale, w / 2, h / 2);
         }
+        final boolean sourceMirrorHorizontal = needMirrorHorizontal;
+        final boolean sourceMirrorVertical = needMirrorVertical;
         if (needMirrorHorizontal || needMirrorVertical) {
           c.save();
           c.scale(needMirrorHorizontal ? -1 : 1, needMirrorVertical ? -1 : 1, w / 2f, h / 2f);
@@ -310,7 +369,7 @@ public class PhotoGenerationInfo extends GenerationInfo {
           needMirrorVertical = false;
         }
         if (paintState != null) {
-          drawPaintState(c, source.getWidth(), source.getHeight());
+          drawPaintState(c, canvasMatrix, source, sourceMirrorHorizontal, sourceMirrorVertical);
           drawingComplete = true;
         }
         source.recycle();
@@ -330,6 +389,8 @@ public class PhotoGenerationInfo extends GenerationInfo {
     if (paintState != null && !paintState.isEmpty() && !drawingComplete) {
       Bitmap altered = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
       Canvas c = new Canvas(altered);
+      final boolean sourceMirrorHorizontal = needMirrorHorizontal;
+      final boolean sourceMirrorVertical = needMirrorVertical;
       if (needMirrorHorizontal || needMirrorVertical) {
         c.save();
         c.scale(needMirrorHorizontal ? -1 : 1, needMirrorVertical ? -1 : 1, source.getWidth() / 2f, source.getHeight() / 2f);
@@ -340,7 +401,7 @@ public class PhotoGenerationInfo extends GenerationInfo {
         needMirrorHorizontal = false;
         needMirrorVertical = false;
       }
-      drawPaintState(c, source.getWidth(), source.getHeight());
+      drawPaintState(c, null, source, sourceMirrorHorizontal, sourceMirrorVertical);
       source.recycle();
       source = altered;
       U.recycle(c);
@@ -355,7 +416,19 @@ public class PhotoGenerationInfo extends GenerationInfo {
       source = flipped;
     }
 
-    return Bitmap.createBitmap(source, bitmapLeft, bitmapTop, bitmapRight - bitmapLeft, bitmapBottom - bitmapTop, matrix, false);
+    final int width = bitmapRight - bitmapLeft;
+    final int height = bitmapBottom - bitmapTop;
+    if (paintMatrix != null) {
+      // Same mapping as Bitmap.createBitmap below.
+      paintMatrix.postTranslate(-bitmapLeft, -bitmapTop);
+      if (matrix != null && !matrix.isIdentity()) {
+        RectF bounds = new RectF(0, 0, width, height);
+        matrix.mapRect(bounds);
+        paintMatrix.postConcat(matrix);
+        paintMatrix.postTranslate(-bounds.left, -bounds.top);
+      }
+    }
+    return Bitmap.createBitmap(source, bitmapLeft, bitmapTop, width, height, matrix, false);
   }
 
   public static TdApi.InputFileGenerated newFile (String path, int rotation) {
@@ -395,6 +468,29 @@ public class PhotoGenerationInfo extends GenerationInfo {
   public static TdApi.InputFileGenerated newFile (ImageGalleryFile file) {
     String path = file.getTargetPath();
     return new TdApi.InputFileGenerated(path, makeConversion(file, lastModified(path)), 0);
+  }
+
+  /**
+   * Appended to the photo path of animated photos. TDLib derives the file name, and so the MIME
+   * type of the sent file, from the original path; without it the video is sent as a document.
+   */
+  private static final String ANIMATION_PATH_SUFFIX = ".mp4";
+
+  /** The edited photo as a silent looping video. Use only when its paint state has animated layers. */
+  public static TdApi.InputFileGenerated newAnimationFile (ImageGalleryFile file) {
+    String path = file.getTargetPath();
+    String conversion = makeConversion(file, lastModified(path));
+    return new TdApi.InputFileGenerated(path + ANIMATION_PATH_SUFFIX, TYPE_ANIMATED_PHOTO + conversion.substring(TYPE_PHOTO.length()), 0);
+  }
+
+  /** Photo path of an animated photo from the original path of its generated file. */
+  public static String toPhotoPath (String animationPath) {
+    return animationPath.endsWith(ANIMATION_PATH_SUFFIX) ? animationPath.substring(0, animationPath.length() - ANIMATION_PATH_SUFFIX.length()) : animationPath;
+  }
+
+  /** Converts an animated photo conversion into the conversion of its still version. */
+  public static String toStillConversion (String conversion) {
+    return conversion.startsWith(TYPE_ANIMATED_PHOTO) ? TYPE_PHOTO + conversion.substring(TYPE_ANIMATED_PHOTO.length()) : conversion;
   }
 
   private static String makeConversion (int rotation, long lastModifiedTime, String parameters) {

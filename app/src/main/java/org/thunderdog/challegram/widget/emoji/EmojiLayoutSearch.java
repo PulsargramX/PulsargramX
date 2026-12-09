@@ -102,6 +102,7 @@ public class EmojiLayoutSearch implements StickerSmallView.StickerMovementCallba
     long getSearchOutputChatId ();
     boolean allowCustomEmojiSearch ();
     @Nullable EmojiToneHelper.Delegate getSearchToneDelegate ();
+    default boolean allowSendFromPreview () { return true; }
   }
 
   private static final int STICKER_LIMIT = 100;
@@ -883,6 +884,11 @@ public class EmojiLayoutSearch implements StickerSmallView.StickerMovementCallba
   @Override
   public boolean needsLongDelay (StickerSmallView view) {
     return false;
+  }
+
+  @Override
+  public boolean needShowButtons () {
+    return delegate.allowSendFromPreview();
   }
 
   @Override

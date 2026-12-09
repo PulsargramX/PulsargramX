@@ -20,7 +20,6 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.SurfaceTexture;
 import android.os.Build;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -29,12 +28,10 @@ import androidx.annotation.Nullable;
 
 import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.loader.ImageGalleryFile;
-import org.thunderdog.challegram.mediaview.MediaCellView;
 import org.thunderdog.challegram.mediaview.crop.CropState;
 import org.thunderdog.challegram.mediaview.data.FiltersState;
-import org.thunderdog.challegram.mediaview.paint.PaintMode;
 import org.thunderdog.challegram.mediaview.paint.PaintState;
-import org.thunderdog.challegram.mediaview.paint.SimpleDrawing;
+import org.thunderdog.challegram.mediaview.paint.widget.PaintCanvasView;
 import org.thunderdog.challegram.mediaview.paint.widget.SimpleDrawingView;
 import org.thunderdog.challegram.tool.Paints;
 import org.thunderdog.challegram.tool.UI;
@@ -173,11 +170,11 @@ public class EGLEditorView extends ViewGroup {
           break;
         }
         case TYPE_PAINT: {
-          contentWrap.setPaintingGesturesEnabled(true);
           break;
         }
       }
-      paintView = new SimpleDrawingView(getContext());
+      paintView = initType == TYPE_PAINT ? new PaintCanvasView(getContext()) : new SimpleDrawingView(getContext());
+      paintView.setSourceProvider(this::getPaintSource);
       paintView.setLayoutParams(FrameLayoutFix.newParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
       contentWrap.addView(paintView);
       contentWrap.setPaintingState(paintState);
@@ -185,6 +182,27 @@ public class EGLEditorView extends ViewGroup {
       applyCurrentStyles();
       initedType = initType;
     }
+  }
+
+  private @Nullable Bitmap paintSourceBitmap;
+
+  /** Image shown under the paint in paint mode, used to preview brush blur. */
+  public void setPaintSourceBitmap (@Nullable Bitmap bitmap) {
+    this.paintSourceBitmap = bitmap;
+    if (paintView != null) {
+      paintView.invalidate();
+    }
+  }
+
+  @Nullable
+  private PaintState.Source getPaintSource (int width, int height) {
+    Bitmap bitmap = initedType == TYPE_PAINT ? paintSourceBitmap : sourceBitmap;
+    if (bitmap == null || bitmap.isRecycled()) {
+      return null;
+    }
+    boolean mirrorHorizontally = sourceCropState != null && sourceCropState.needMirrorHorizontally();
+    boolean mirrorVertically = sourceCropState != null && sourceCropState.needMirrorVertically();
+    return new PaintState.Source(bitmap, 0, 0, width, height, mirrorHorizontally, mirrorVertically);
   }
 
   private int appliedRotation;
@@ -436,23 +454,19 @@ public class EGLEditorView extends ViewGroup {
     }
   }
 
-  private int paintingMode;
-
-  public void setPaintingMode (int mode) {
-    if (this.paintingMode != mode) {
-      this.paintingMode = mode;
-      contentWrap.setPaintingGesturesEnabled(mode != PaintMode.FREE_MOVEMENT);
-      contentWrap.setPaintingMode(mode);
-    }
-  }
-
   // ContentLayout
 
   public ContentLayout getContentWrap () {
     return contentWrap;
   }
 
-  public static class ContentLayout extends FrameLayoutFix implements SimpleDrawing.ChangeListener, Runnable {
+  /** Interactive paint surface in paint mode, or null. */
+  @Nullable
+  public PaintCanvasView getPaintCanvas () {
+    return paintView instanceof PaintCanvasView ? (PaintCanvasView) paintView : null;
+  }
+
+  public static class ContentLayout extends FrameLayoutFix {
     private EGLEditorView parent;
 
     public ContentLayout (@NonNull Context context) {
@@ -463,196 +477,8 @@ public class EGLEditorView extends ViewGroup {
       this.parent = parent;
     }
 
-    private boolean paintingEnabled;
-
-    public void setPaintingGesturesEnabled (boolean isEnabled) {
-      this.paintingEnabled = isEnabled;
-    }
-
-    private PaintState state;
-    private int paintingMode;
-
-    public void setPaintingMode (int mode) {
-      this.paintingMode = mode;
-    }
-
     public void setPaintingState (PaintState state) {
-      this.state = state;
       parent.paintView.setPaintState(state);
-    }
-
-    private int effectiveMode = PaintMode.NONE;
-    private boolean needZoomCancel;
-
-    public void cancelDrawingByZoom () {
-      needZoomCancel = true;
-    }
-
-    public interface DrawingListener {
-      void onDrawingStateChanged (View editorView, int paintMode);
-    }
-
-    private DrawingListener listener;
-
-    public void setDrawingListener (DrawingListener listener) {
-      this.listener = listener;
-    }
-
-    public boolean hasEffectiveDrawing () {
-      return effectiveMode != PaintMode.NONE;
-    }
-
-    private void setEffectiveMode (int mode) {
-      if (this.effectiveMode != mode) {
-        this.effectiveMode = mode;
-        if (this.listener != null) {
-          listener.onDrawingStateChanged(this, mode);
-        }
-      }
-    }
-
-    @SuppressWarnings("ClickableViewAccessibility")
-    @Override
-    public boolean onTouchEvent (MotionEvent e) {
-      int action = e.getAction();
-
-      if (state == null) {
-        return false;
-      }
-
-      if (action == MotionEvent.ACTION_DOWN) {
-        needZoomCancel = false;
-      }
-
-      if (action != MotionEvent.ACTION_DOWN && effectiveMode == PaintMode.NONE) {
-        return false;
-      }
-
-      switch (action) {
-        case MotionEvent.ACTION_DOWN: {
-          if (!paintingEnabled || paintingMode == PaintMode.FREE_MOVEMENT || e.getPointerCount() > 1 || !beginDrawing(paintingMode, e, getMeasuredWidth(), getMeasuredHeight())) {
-            setEffectiveMode(PaintMode.NONE);
-            return false;
-          }
-          setEffectiveMode(paintingMode);
-          break;
-        }
-        case MotionEvent.ACTION_MOVE: {
-          if (!moveDrawing(effectiveMode, e, ((MediaCellView) parent.getParent()).getZoomFactor() == 1f)) {
-            setEffectiveMode(PaintMode.NONE);
-          }
-          break;
-        }
-        case MotionEvent.ACTION_UP: {
-          completeDrawing(effectiveMode, e, false);
-          setEffectiveMode(PaintMode.NONE);
-          break;
-        }
-        case MotionEvent.ACTION_CANCEL: {
-          completeDrawing(effectiveMode, e, needZoomCancel);
-          setEffectiveMode(PaintMode.NONE);
-          needZoomCancel = false;
-          break;
-        }
-      }
-
-      return true;
-    }
-
-    private SimpleDrawing currentSimpleDrawing;
-
-    private int brushColor;
-    private float brushRadius;
-
-    public void setBrushParameters (int brushColor, float brushRadius) {
-      if (this.brushColor != brushColor || this.brushRadius != brushRadius) {
-        this.brushColor = brushColor;
-        this.brushRadius = brushRadius;
-        if (currentSimpleDrawing != null) {
-          currentSimpleDrawing.setBrushParameters(brushColor, brushRadius);
-        }
-      }
-    }
-
-    private boolean beginDrawing (int mode, MotionEvent e, int canvasWidth, int canvasHeight) {
-      int type;
-      switch (mode) {
-        case PaintMode.ARROW:
-          type = SimpleDrawing.TYPE_ARROW;
-          break;
-        case PaintMode.RECTANGLE:
-          type = SimpleDrawing.TYPE_RECTANGLE;
-          break;
-        case PaintMode.PATH:
-          type = SimpleDrawing.TYPE_PATH;
-          break;
-        default:
-          return false;
-      }
-      SimpleDrawing drawing = new SimpleDrawing(type, canvasWidth, canvasHeight, 1f, parent.sourceCropState != null ? parent.sourceCropState.getDegreesAroundCenter() : 0f);
-      drawing.startDrawing(e);
-      drawing.setBrushParameters(brushColor, brushRadius);
-      state.addSimpleDrawing(drawing);
-      drawing.addChangeListener(this);
-      currentSimpleDrawing = drawing;
-      return true;
-    }
-
-    private boolean moveDrawing (int mode, MotionEvent e, boolean allowHistory) {
-      switch (mode) {
-        case PaintMode.ARROW:
-        case PaintMode.RECTANGLE:
-        case PaintMode.PATH: {
-          currentSimpleDrawing.moveDrawing(e, allowHistory);
-          return true;
-        }
-      }
-      throw new UnsupportedOperationException("mode == " + mode);
-    }
-
-    private void completeDrawing (int mode, MotionEvent e, boolean byPinch) {
-      switch (mode) {
-        case PaintMode.ARROW:
-        case PaintMode.RECTANGLE:
-        case PaintMode.PATH: {
-          if (currentSimpleDrawing.completeDrawing(e, byPinch)) {
-            state.trackSimpleDrawingAction(currentSimpleDrawing);
-          } else {
-            state.removeSimpleDrawing(currentSimpleDrawing);
-          }
-          currentSimpleDrawing.removeChangeListener(this);
-          currentSimpleDrawing = null;
-          break;
-        }
-      }
-    }
-
-    public boolean isBusy () {
-      return effectiveMode != PaintMode.NONE;
-    }
-
-    private boolean scheduled;
-
-    @Override
-    public void run () {
-      if (scheduled) {
-        scheduled = false;
-        parent.paintView.invalidate();
-      }
-    }
-
-    @Override
-    public void onDrawingHasChanged (SimpleDrawing drawing, boolean delayed) {
-      if (delayed) {
-        if (!scheduled) {
-          scheduled = true;
-          postDelayed(this, 6);
-          return;
-        }
-      } else if (scheduled) {
-        removeCallbacks(this);
-      }
-      parent.paintView.invalidate();
     }
   }
 }

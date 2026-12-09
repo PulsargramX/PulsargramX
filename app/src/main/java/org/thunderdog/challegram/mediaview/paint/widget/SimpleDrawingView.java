@@ -18,13 +18,28 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.view.View;
 
+import androidx.annotation.Nullable;
+
+import org.thunderdog.challegram.mediaview.paint.PaintLayerPlayer;
 import org.thunderdog.challegram.mediaview.paint.PaintState;
 
 public class SimpleDrawingView extends View implements PaintState.SimpleDrawingChangeListener {
-  private PaintState state;
+  public interface SourceProvider {
+    /** Image drawn under this view, mapped to (0, 0, width, height), for brush blur. */
+    @Nullable PaintState.Source getPaintSource (int width, int height);
+  }
+
+  protected PaintState state;
+  private @Nullable SourceProvider sourceProvider;
+  private final PaintLayerPlayer layerPlayer = new PaintLayerPlayer(this);
 
   public SimpleDrawingView (Context context) {
     super(context);
+  }
+
+  public void setSourceProvider (@Nullable SourceProvider provider) {
+    this.sourceProvider = provider;
+    invalidate();
   }
 
   public void setPaintState (PaintState state) {
@@ -35,7 +50,25 @@ public class SimpleDrawingView extends View implements PaintState.SimpleDrawingC
     if (state != null) {
       state.addSimpleDrawingChangeListener(this);
     }
+    layerPlayer.setPaintState(state);
     invalidate();
+  }
+
+  @Override
+  protected void onAttachedToWindow () {
+    super.onAttachedToWindow();
+    layerPlayer.setAttached(true);
+    invalidate();
+  }
+
+  @Override
+  protected void onDetachedFromWindow () {
+    super.onDetachedFromWindow();
+    layerPlayer.setAttached(false);
+  }
+
+  public PaintState getPaintState () {
+    return state;
   }
 
   @Override
@@ -45,10 +78,16 @@ public class SimpleDrawingView extends View implements PaintState.SimpleDrawingC
     }
   }
 
+  @Nullable
+  protected PaintState.Source getSource () {
+    return sourceProvider != null ? sourceProvider.getPaintSource(getMeasuredWidth(), getMeasuredHeight()) : null;
+  }
+
   @Override
   protected void onDraw (Canvas c) {
     if (state != null) {
-      state.draw(c, 0, 0, getMeasuredWidth(), getMeasuredHeight());
+      layerPlayer.onDraw();
+      state.draw(c, 0, 0, getMeasuredWidth(), getMeasuredHeight(), getSource(), false);
     }
   }
 }

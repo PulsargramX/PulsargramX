@@ -16,10 +16,12 @@ package org.thunderdog.challegram.theme;
 
 import android.app.AlertDialog;
 import android.graphics.Paint;
+import android.os.Looper;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
+import androidx.annotation.UiThread;
 
 import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.BaseActivity;
@@ -244,6 +246,25 @@ public class ThemeManager implements FactorAnimator.Target, GlobalAccountListene
     TdlibManager.instance().global().addAccountListener(this);
   }
 
+  @Nullable
+  private ThemeDelegate scopedTheme;
+
+  /**
+   * Makes {@code theme} the current theme on the main thread until {@link #endScopedTheme} is
+   * called with the returned value. Used to draw a part of the screen in another theme.
+   */
+  @UiThread
+  public @Nullable ThemeDelegate beginScopedTheme (@Nullable ThemeDelegate theme) {
+    ThemeDelegate previousTheme = this.scopedTheme;
+    this.scopedTheme = theme;
+    return previousTheme;
+  }
+
+  @UiThread
+  public void endScopedTheme (@Nullable ThemeDelegate previousTheme) {
+    this.scopedTheme = previousTheme;
+  }
+
   public @NonNull ThemeDelegate currentTheme () {
     return currentTheme(true);
   }
@@ -278,6 +299,10 @@ public class ThemeManager implements FactorAnimator.Target, GlobalAccountListene
   }
 
   public ThemeDelegate currentTheme (boolean allowTemp, boolean fast) {
+    ThemeDelegate scopedTheme = this.scopedTheme;
+    if (scopedTheme != null && Looper.myLooper() == Looper.getMainLooper()) {
+      return scopedTheme;
+    }
     ThemeDelegate currentTheme = currentThemeImpl(fast);
     if (currentTheme != null && currentTheme.getId() == ThemeId.TEMPORARY && (!allowTemp || ((ThemeTemporary) currentTheme).getFactor() == 1f))
       return ((ThemeTemporary) currentTheme).getToTheme();

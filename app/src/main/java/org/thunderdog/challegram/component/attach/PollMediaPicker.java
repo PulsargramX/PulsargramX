@@ -65,7 +65,7 @@ public final class PollMediaPicker {
         manager.openMediaView(file -> {
           if (controller.isDestroyed()) return;
           TdApi.InputMessageContent content = file.imageGalleryFile != null ?
-            TD.toContent(controller.tdlib(), file.imageGalleryFile, false, true, false, false, false) :
+            TD.toContent(controller.tdlib(), chatId, file.imageGalleryFile, false, false, true, false, false, false) :
             TD.toInputMessageContent(null, file.inlineResult, false, false, !optionMedia, !optionMedia, true, true);
           TdApi.InputPollMedia media = fromContent(content, optionMedia);
           if (media != null) {
@@ -117,7 +117,7 @@ public final class PollMediaPicker {
       public void sendLocation (double latitude, double longitude, double accuracy, int heading, int livePeriod) {
         if (controller.isDestroyed()) return;
         TdApi.Location location = new TdApi.Location(latitude, longitude, accuracy);
-        callback.onMediaSelected(new TdApi.InputPollMediaLocation(location), Lang.getString(R.string.Location), MediaPreview.valueOf(controller.tdlib(), location, null, Screen.dp(48), Screen.dp(6)));
+        callback.onMediaSelected(new TdApi.InputPollMediaLocation(location), Lang.getString(R.string.Location), MediaPreview.valueOf(controller.tdlib(), chatId, location, null, Screen.dp(48), Screen.dp(6)));
         hide(false);
       }
 
@@ -125,7 +125,7 @@ public final class PollMediaPicker {
       public void sendVenue (MediaLocationData place) {
         if (controller.isDestroyed()) return;
         TdApi.Venue venue = place.convertToInputMessage().venue;
-        callback.onMediaSelected(new TdApi.InputPollMediaVenue(venue), place.getTitle(), MediaPreview.valueOf(controller.tdlib(), venue, null, Screen.dp(48), Screen.dp(6)));
+        callback.onMediaSelected(new TdApi.InputPollMediaVenue(venue), place.getTitle(), MediaPreview.valueOf(controller.tdlib(), chatId, venue, null, Screen.dp(48), Screen.dp(6)));
         hide(false);
       }
     };

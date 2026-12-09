@@ -69,11 +69,13 @@ import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.emoji.CustomEmojiId;
 import org.thunderdog.challegram.emoji.EmojiSpan;
 import org.thunderdog.challegram.emoji.PreserveCustomEmojiFilter;
+import org.thunderdog.challegram.filegen.AnimatedPhotoGen;
 import org.thunderdog.challegram.filegen.GenerationInfo;
 import org.thunderdog.challegram.filegen.PhotoGenerationInfo;
 import org.thunderdog.challegram.filegen.VideoGenerationInfo;
 import org.thunderdog.challegram.loader.ImageFile;
 import org.thunderdog.challegram.loader.ImageGalleryFile;
+import org.thunderdog.challegram.mediaview.paint.PaintState;
 import org.thunderdog.challegram.loader.gif.GifFile;
 import org.thunderdog.challegram.navigation.ViewController;
 import org.thunderdog.challegram.telegram.PrivacySettings;
@@ -1219,6 +1221,11 @@ public class TD {
 
   public static boolean isValidLanguagePackId (String languagePackId) {
     return !StringUtils.isEmpty(languagePackId) && languagePackId.matches("[A-Za-z0-9-]{1,64}");
+  }
+
+  public static boolean isUrlRemoteId (String remoteId) {
+    // A URL by FileManager::from_persistent_id of td/telegram/files/FileManager.cpp
+    return !StringUtils.isEmpty(remoteId) && remoteId.indexOf('.') != -1;
   }
 
   public static boolean isMutedForever (int muteForSeconds) {
@@ -2664,6 +2671,8 @@ public class TD {
       case "PHONE_NUMBER_INVALID": res = R.string.login_InvalidPhone; break;
       case "PHONE_CODE_INVALID": case "EMAIL_CODE_INVALID": res = R.string.InvalidCode; break;
       case "FRESH_RESET_AUTHORISATION_FORBIDDEN": res = R.string.TerminateSessionFreshError; break;
+      case "PASSKEY_ORIGIN_MISMATCH": res = R.string.error_PASSKEY_ORIGIN_MISMATCH; break;
+      case "PASSKEY_CREDENTIAL_NOT_FOUND": res = R.string.error_PASSKEY_CREDENTIAL_NOT_FOUND; break;
       case "PHONE_NUMBER_OCCUPIED": res = R.string.PhoneNumberInUse; break;
       case "PHONE_NUMBER_BANNED": res = R.string.login_PHONE_NUMBER_BANNED; break;
       case ERROR_USER_PRIVACY: res = R.string.UserPrivacyRestricted; break;
@@ -4725,13 +4734,7 @@ public class TD {
 
     final DownloadManager downloadManager = (DownloadManager) AppContext.get().getSystemService(Context.DOWNLOAD_SERVICE);
     String name = destFile.getName();
-    String mimeType = file.mimeType;
-    if (StringUtils.isEmpty(mimeType)) {
-      String extension = U.getExtension(name);
-      if (!StringUtils.isEmpty(extension)) {
-        mimeType = TGMimeType.mimeTypeForExtension(extension);
-      }
-    }
+    String mimeType = U.resolveFileMimeType(destFile.getPath(), file.mimeType);
     if (StringUtils.isEmpty(name)) {
       if (StringUtils.isEmpty(mimeType)) {
         name = "file";
@@ -4741,7 +4744,8 @@ public class TD {
     }
     if (downloadManager != null) {
       final String nameFinal = name;
-      final String mimeTypeFinal = mimeType;
+      final String mimeTypeFinal =
+        StringUtils.isEmpty(mimeType) ? "application/octet-stream" : mimeType;
       try {
         downloadManager.addCompletedDownload(nameFinal, nameFinal, true, mimeTypeFinal, destFile.getAbsolutePath(), destFile.length(), true);
       } catch (Throwable t) {
@@ -7127,7 +7131,11 @@ public class TD {
   }
 
 
-  public static TdApi.InputMessageContent toContent (Tdlib tdlib, ImageGalleryFile file, boolean asFiles, boolean disableMarkdown, boolean showCaptionAboveMedia, boolean hasSpoiler, boolean isSecretChat) {
+  /**
+   * @param chatId chat the content is sent to, used to pick a permitted form for edited photos
+   * @param grouped whether the content is sent or placed in an album
+   */
+  public static TdApi.InputMessageContent toContent (Tdlib tdlib, long chatId, ImageGalleryFile file, boolean asFiles, boolean grouped, boolean disableMarkdown, boolean showCaptionAboveMedia, boolean hasSpoiler, boolean isSecretChat) {
     if (file.getSelfDestructType() != null && asFiles)
       throw new IllegalArgumentException();
     TdApi.InputMessageContent content;
@@ -7171,28 +7179,49 @@ public class TD {
         content = tdlib.filegen().createThumbnail(new TdApi.InputMessageVideo(new TdApi.InputVideo(inputVideo, null, null, 0, null, file.getVideoDuration(true), width, height, U.canStreamVideo(inputVideo)), caption, showCaptionAboveMedia, file.getSelfDestructType(), hasSpoiler), isSecretChat);
       }
     } else {
-      int[] size = new int[2];
-      file.getOutputSize(size);
-
-      final int width = size[0];
-      final int height = size[1];
-
-      final TdApi.InputFile inputFile;
-      if (asFiles && PhotoGenerationInfo.isEmpty(file)) {
-        inputFile = TD.createInputFile(file.getFilePath());
-      } else {
-        inputFile = PhotoGenerationInfo.newFile(file);
-      }
-
-      TdApi.FormattedText caption = file.getCaption(true, !disableMarkdown);
-
-      if (asFiles) {
-        content = tdlib.filegen().createThumbnail(new TdApi.InputMessageDocument(new TdApi.InputDocument(inputFile, null, false), caption), isSecretChat);
-      } else {
-        content = tdlib.filegen().createThumbnail(new TdApi.InputMessagePhoto(new TdApi.InputPhoto(inputFile, null, null, null, width, height), caption, showCaptionAboveMedia, file.getSelfDestructType(), hasSpoiler), isSecretChat);
-      }
+      content = toPhotoContent(tdlib, chatId, file, asFiles, grouped, file.getCaption(true, !disableMarkdown), showCaptionAboveMedia, hasSpoiler, isSecretChat);
     }
 
     return content;
+  }
+
+  /**
+   * Content for a gallery photo. Photos edited with animated layers become an animation,
+   * or a silent video where an animation is not allowed, and stay a photo when neither is.
+   */
+  public static TdApi.InputMessageContent toPhotoContent (Tdlib tdlib, long chatId, ImageGalleryFile file, boolean asFiles, boolean grouped, @Nullable TdApi.FormattedText caption, boolean showCaptionAboveMedia, boolean hasSpoiler, boolean isSecretChat) {
+    int[] size = new int[2];
+    file.getOutputSize(size);
+
+    final int width = size[0];
+    final int height = size[1];
+
+    if (asFiles) {
+      final TdApi.InputFile inputFile = PhotoGenerationInfo.isEmpty(file) ? TD.createInputFile(file.getFilePath()) : PhotoGenerationInfo.newFile(file);
+      return tdlib.filegen().createThumbnail(new TdApi.InputMessageDocument(new TdApi.InputDocument(inputFile, null, false), caption), isSecretChat);
+    }
+
+    // Stickers placed on the photo are rendered into it; their file identifiers only add sticker metadata.
+    PaintState paintState = file.getPaintState();
+    int[] addedStickerFileIds = paintState != null && !isSecretChat ? paintState.getStickerFileIds() : null;
+
+    if (AnimatedPhotoGen.needAnimation(paintState)) {
+      boolean canSendAnimation = !grouped && file.getSelfDestructType() == null &&
+        (chatId == 0 || !tdlib.hasRestriction(chatId, RightId.SEND_OTHER_MESSAGES));
+      boolean canSendVideo = chatId == 0 || !tdlib.hasRestriction(chatId, RightId.SEND_VIDEOS);
+      if (canSendAnimation || canSendVideo) {
+        int[] videoSize = new int[2];
+        AnimatedPhotoGen.getOutputSize(width, height, videoSize);
+        int duration = (int) Math.ceil(paintState.getAnimationDurationMs() / 1000.0);
+        TdApi.InputFile inputFile = PhotoGenerationInfo.newAnimationFile(file);
+        if (canSendAnimation) {
+          return tdlib.filegen().createThumbnail(new TdApi.InputMessageAnimation(new TdApi.InputAnimation(inputFile, null, addedStickerFileIds, duration, videoSize[0], videoSize[1]), caption, showCaptionAboveMedia, hasSpoiler), isSecretChat);
+        }
+        return tdlib.filegen().createThumbnail(new TdApi.InputMessageVideo(new TdApi.InputVideo(inputFile, null, null, 0, addedStickerFileIds, duration, videoSize[0], videoSize[1], false), caption, showCaptionAboveMedia, file.getSelfDestructType(), hasSpoiler), isSecretChat);
+      }
+    }
+
+    final TdApi.InputFile inputFile = PhotoGenerationInfo.newFile(file);
+    return tdlib.filegen().createThumbnail(new TdApi.InputMessagePhoto(new TdApi.InputPhoto(inputFile, null, null, addedStickerFileIds, width, height), caption, showCaptionAboveMedia, file.getSelfDestructType(), hasSpoiler), isSecretChat);
   }
 }

@@ -1764,7 +1764,7 @@ public class RecordAudioVideoController implements
   private void sendVideoNote (TdApi.InputMessageVideoNote videoNote, TdApi.MessageSendOptions initialSendOptions, TdApi.File helperFile) {
     if (hasValidOutputTarget()) {
       boolean isSecretChat = ChatId.isSecret(targetChatId);
-      targetController.pickDateOrProceed(initialSendOptions, (modifiedSendOptions, disableMarkdown) -> {
+      targetController.pickDateOrProceed(initialSendOptions, "", (modifiedSendOptions, disableMarkdown) -> {
         TdApi.InputMessageVideoNote newVideoNote = tdlib.filegen().createThumbnail(videoNote, isSecretChat, helperFile);
         long chatId = targetController.getChatId();
         MessagesController.ReplyInfo replyInfo = targetController.obtainReplyTo();
@@ -1790,7 +1790,7 @@ public class RecordAudioVideoController implements
 
   private void sendAudioNote (TdApi.InputMessageVoiceNote voiceNote, TdApi.MessageSendOptions initialSendOptions) {
     if (hasValidOutputTarget()) {
-      targetController.pickDateOrProceed(initialSendOptions, (modifiedSendOptions, disableMarkdown) -> {
+      targetController.pickDateOrProceed(initialSendOptions, "", (modifiedSendOptions, disableMarkdown) -> {
         long chatId = targetController.getChatId();
         MessagesController.ReplyInfo replyInfo = targetController.obtainReplyTo();
         TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;

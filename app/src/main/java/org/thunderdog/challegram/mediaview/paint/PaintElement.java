@@ -9,31 +9,16 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
- *
- * File created on 11/07/2017
  */
 package org.thunderdog.challegram.mediaview.paint;
 
-import android.os.SystemClock;
+import android.graphics.Canvas;
 
-public class PaintAction {
-  public static final int SIMPLE_DRAWING = 0;
-
-  private final int type;
-  private final Object data;
-  private final long creationTimeMs;
-
-  public PaintAction (int type, Object data) {
-    this.type = type;
-    this.data = data;
-    this.creationTimeMs = SystemClock.uptimeMillis();
-  }
-
-  public int getType () {
-    return type;
-  }
-
-  public long getCreationTimeMs () {
-    return creationTimeMs;
-  }
+/**
+ * A raster paint operation. Elements are drawn in order into the paint layer,
+ * in source-relative coordinates where the image occupies {@code (x, y, width, height)}.
+ */
+public interface PaintElement {
+  void render (Canvas c, int x, int y, int width, int height);
+  boolean compareElement (PaintElement other);
 }

@@ -256,6 +256,33 @@ public final class ForumTopicActions {
     return TOPIC_COLORS[(int) (Math.random() * TOPIC_COLORS.length)];
   }
 
+  private static final int BOT_THREAD_NAME_LENGTH = 16;
+
+  /**
+   * Names a thread started by a message to a bot after that message, cut as the official app does.
+   * The name is only a placeholder: threads are created with an implicit name the bot may change.
+   *
+   * @param text The sent text or caption.
+   * @param isMedia Whether the message is media, used when there is no text.
+   */
+  public static String botThreadName (@Nullable String text, boolean isMedia) {
+    String name = text != null ? text.trim() : "";
+    if (name.isEmpty()) {
+      return Lang.getString(isMedia ? R.string.BotNewChatMedia : R.string.BotNewChat);
+    }
+    if (name.length() > BOT_THREAD_NAME_LENGTH) {
+      return name.substring(0, BOT_THREAD_NAME_LENGTH) + "...";
+    }
+    return name;
+  }
+
+  /** Starts a thread with a bot, named after its first message. */
+  public static void createBotThread (Tdlib tdlib, long chatId, String name,
+                                      RunnableData<TdApi.ForumTopicInfo> onCreated,
+                                      RunnableData<TdApi.Error> onError) {
+    tdlib.send(new TdApi.CreateForumTopic(chatId, name, true, new TdApi.ForumTopicIcon(randomTopicColor(), 0)), onCreated, onError);
+  }
+
   // Dialogs
 
   private static boolean isValidName (String name) {

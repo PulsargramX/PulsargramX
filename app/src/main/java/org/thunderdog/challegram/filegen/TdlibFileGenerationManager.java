@@ -145,10 +145,11 @@ public final class TdlibFileGenerationManager {
   private static final int TASK_EXPORT_THEME = 9;
   private static final int TASK_GENERATE_LOTTIE_STICKER_PREVIEW = 10;
   private static final int TASK_GENERATE_VIDEO_STICKER_PREVIEW = 11;
+  private static final int TASK_GENERATE_ANIMATED_PHOTO = 12;
 
   private final Tdlib tdlib;
 
-  private BaseThread _queue, _thumbQueue;
+  private BaseThread _queue, _thumbQueue, _animationQueue;
   private VideoGen _videoGen;
   private final HashMap<Long, GenerationInfo> pendingTasks = new HashMap<>();
 
@@ -180,6 +181,17 @@ public final class TdlibFileGenerationManager {
     return _thumbQueue;
   }
 
+  private BaseThread animationQueue () {
+    if (_animationQueue == null) {
+      synchronized (this) {
+        if (_animationQueue == null) {
+          _animationQueue = new FileGenQueue(this);
+        }
+      }
+    }
+    return _animationQueue;
+  }
+
   private VideoGen videoGen () {
     if (_videoGen == null) {
       synchronized (this) {
@@ -200,6 +212,27 @@ public final class TdlibFileGenerationManager {
         } catch (Throwable t) {
           Log.e("Cannot generate photo", t);
           failGeneration(info, ERROR_UNKNOWN, "Unknown error, see logs for details");
+        }
+        break;
+      }
+      case TASK_GENERATE_ANIMATED_PHOTO: {
+        Object[] obj = (Object[]) msg.obj;
+        PhotoGenerationInfo info = (PhotoGenerationInfo) obj[0];
+        AtomicBoolean canceled = (AtomicBoolean) obj[1];
+        obj[0] = obj[1] = null;
+        if (canceled.get()) {
+          break;
+        }
+        try {
+          AnimatedPhotoGen.generate(info, canceled);
+          if (!canceled.get()) {
+            finishGeneration(info);
+          }
+        } catch (Throwable t) {
+          Log.e("Cannot generate animated photo", t);
+          if (!canceled.get()) {
+            failGeneration(info, ERROR_APP_FAILURE, "Edited photo cannot be rendered");
+          }
         }
         break;
       }
@@ -434,6 +467,11 @@ public final class TdlibFileGenerationManager {
       return;
     }
 
+    if (conversion.startsWith(GenerationInfo.TYPE_ANIMATED_PHOTO)) {
+      animatedPhotoGeneration(generationId, PhotoGenerationInfo.toPhotoPath(originalPath), destinationPath, conversion);
+      return;
+    }
+
     GenerationInfo task;
     BaseThread targetQueue;
     int targetMessage;
@@ -472,6 +510,30 @@ public final class TdlibFileGenerationManager {
 
     pendingTasks.put(generationId, task);
     targetQueue.sendMessage(Message.obtain(targetQueue.getHandler(), targetMessage, task), 0);
+  }
+
+  private void animatedPhotoGeneration (long generationId, String originalPath, String destinationPath, String conversion) {
+    if (tdlib.settings().isKnownConversion(originalPath, conversion)) {
+      failGeneration(originalPath, conversion, generationId, ERROR_APP_FAILURE, "Failing generation because previous attempt did not finish.");
+      return;
+    }
+    PhotoGenerationInfo info;
+    try {
+      info = new PhotoGenerationInfo(generationId, originalPath, destinationPath, conversion);
+    } catch (Throwable t) {
+      Log.e("Unable to process input conversion: %d", t, StringUtils.isEmpty(conversion) ? 0 : conversion.length());
+      failGeneration(originalPath, conversion, generationId, ERROR_APP_FAILURE, "Incorrect conversion input");
+      return;
+    }
+    tdlib.settings().rememberConversion(originalPath, conversion);
+    AtomicBoolean canceled = new AtomicBoolean();
+    info.setOnCancel(() -> {
+      canceled.set(true);
+      tdlib.settings().forgetConversion(originalPath, conversion);
+    });
+    pendingTasks.put(generationId, info);
+    BaseThread queue = animationQueue();
+    queue.sendMessage(Message.obtain(queue.getHandler(), TASK_GENERATE_ANIMATED_PHOTO, new Object[] {info, canceled}), 0);
   }
 
   private static final int ERROR_UNKNOWN = -1;
@@ -998,6 +1060,10 @@ public final class TdlibFileGenerationManager {
   // Photo
 
   private void generatePhoto (PhotoGenerationInfo info) throws Throwable {
+    if (info.isPaintStateMissing()) {
+      failGeneration(info, ERROR_APP_FAILURE, "Edited photo data is missing");
+      return;
+    }
     final String originalPath = info.getOriginalPath();
     Uri uri = originalPath.startsWith("content://") ? Uri.parse(originalPath) : null;
     final boolean applyLessCompression = U.isScreenshotFolder(originalPath);
@@ -1462,6 +1528,10 @@ public final class TdlibFileGenerationManager {
           originalPath = generated.originalPath;
           if (!StringUtils.isEmpty(generated.conversion)) {
             newConversion = converter.onConvert(originalPath, generated.conversion);
+            if (generated.conversion.startsWith(GenerationInfo.TYPE_ANIMATED_PHOTO)) {
+              // Thumbnails of animated photos are generated from the photo itself.
+              originalPath = PhotoGenerationInfo.toPhotoPath(originalPath);
+            }
           }
           break;
         }
@@ -1552,6 +1622,10 @@ public final class TdlibFileGenerationManager {
           TdApi.InputFile thumbnail = newThumbnailFile(sourceFile, file, (originalPath, originalConversion) -> {
             if (originalConversion == null || originalConversion.startsWith(GenerationInfo.TYPE_VIDEO)) {
               return ThumbGenerationInfo.makeConversion(ThumbGenerationInfo.TYPE_VIDEO, originalConversion, resolution);
+            }
+            if (originalConversion.startsWith(GenerationInfo.TYPE_ANIMATED_PHOTO)) {
+              // The still photo shows the first frame of every layer.
+              return PhotoGenerationInfo.editResolutionLimit(PhotoGenerationInfo.toStillConversion(originalConversion), resolution);
             }
             return null;
           });

@@ -15,6 +15,9 @@
 
 package org.thunderdog.challegram.widget;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -27,6 +30,7 @@ import android.widget.RelativeLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.animation.PathInterpolatorCompat;
 
 import org.thunderdog.challegram.tool.Keyboard;
 import org.thunderdog.challegram.tool.UI;
@@ -98,15 +102,90 @@ public class KeyboardFrameLayout extends FrameLayoutFix implements ViewTreeObser
     // Nothing to do?
   }
 
+  // Matches the system IME inset animation, so the panel moves like the keyboard.
+  private static final long ANIMATION_DURATION_MS = 285L;
+  private static final android.view.animation.Interpolator ANIMATION_INTERPOLATOR =
+    PathInterpolatorCompat.create(.2f, 0f, 0f, 1f);
+  private static final int FULL_HEIGHT = -1;
+
+  private @Nullable ValueAnimator heightAnimator;
+  private float heightFactor;
+  private int animationFromHeight, animationToHeight;
+
   public void setVisible (boolean visible) {
+    setVisible(visible, false);
+  }
+
+  public void setVisible (boolean visible, boolean animated) {
     final boolean oldVisible = BitwiseUtils.hasFlag(flags, FLAG_VISIBLE);
     if (oldVisible != visible) {
+      // A reversed animation continues from the height currently on screen.
+      final int currentHeight = heightAnimator != null ? getMeasuredHeight() : -1;
+      cancelHeightAnimation();
       if (!visible) {
         cancelKeyboardTransition();
       }
       flags = BitwiseUtils.setFlag(flags, FLAG_VISIBLE, visible);
-      setVisibleImpl(visible);
+      if (animated && canAnimateHeight(visible, currentHeight)) {
+        // The navigation bar inset moves between the parent's padding and this frame,
+        // so the frame starts or ends at that inset instead of zero.
+        if (visible) {
+          startHeightAnimation(Math.max(extraBottomInset, currentHeight), FULL_HEIGHT);
+        } else {
+          int height = currentHeight != -1 ? currentHeight : getMeasuredHeight();
+          startHeightAnimation(Math.max(0, height - extraBottomInset), 0);
+        }
+      } else {
+        setVisibleImpl(visible);
+      }
       requestLayout();
+    }
+  }
+
+  private boolean canAnimateHeight (boolean visible, int currentHeight) {
+    if (BitwiseUtils.hasFlag(flags, FLAG_HIDE_BY_DETACH_VIEW) ||
+      contentView.getParent() != this || !ViewCompat.isAttachedToWindow(this)) {
+      return false;
+    }
+    return visible || currentHeight != -1 || (getVisibility() == VISIBLE && getMeasuredHeight() > 0);
+  }
+
+  private void startHeightAnimation (int fromHeight, int toHeight) {
+    final boolean visible = toHeight != 0;
+    animationFromHeight = fromHeight;
+    animationToHeight = toHeight;
+    heightFactor = 0f;
+    if (visible) {
+      setVisibleImpl(true);
+    }
+    ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+    animator.setDuration(ANIMATION_DURATION_MS);
+    animator.setInterpolator(ANIMATION_INTERPOLATOR);
+    animator.addUpdateListener(animation -> {
+      heightFactor = (float) animation.getAnimatedValue();
+      requestLayout();
+    });
+    animator.addListener(new AnimatorListenerAdapter() {
+      @Override
+      public void onAnimationEnd (Animator animation) {
+        if (heightAnimator == animation) {
+          heightAnimator = null;
+          if (!visible) {
+            setVisibleImpl(false);
+          }
+          requestLayout();
+        }
+      }
+    });
+    heightAnimator = animator;
+    animator.start();
+  }
+
+  private void cancelHeightAnimation () {
+    if (heightAnimator != null) {
+      ValueAnimator animator = heightAnimator;
+      heightAnimator = null;
+      animator.cancel();
     }
   }
 
@@ -130,6 +209,12 @@ public class KeyboardFrameLayout extends FrameLayoutFix implements ViewTreeObser
   @Override
   protected void onMeasure (int widthMeasureSpec, int heightMeasureSpec) {
     super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(getKeyboardHeight(), MeasureSpec.EXACTLY));
+    if (heightAnimator != null) {
+      // Keep the content at full size and let it slide behind the moving frame edge.
+      int toHeight = animationToHeight == FULL_HEIGHT ? getMeasuredHeight() : animationToHeight;
+      int height = Math.round(animationFromHeight + (toHeight - animationFromHeight) * heightFactor);
+      setMeasuredDimension(getMeasuredWidth(), height);
+    }
   }
 
   private static final int STATE_NONE = 0;

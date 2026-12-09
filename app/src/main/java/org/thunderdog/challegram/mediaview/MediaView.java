@@ -310,8 +310,7 @@ public class MediaView extends FrameLayoutFix {
   }
 
   public void layoutCells () {
-    int keyboardOverlap = boundController != null ? boundController.getMediaKeyboardOverlap() : 0;
-    int currentHeight = Math.max(0, this.currentHeight - keyboardOverlap);
+    int currentHeight = boundController != null ? boundController.getMediaViewportHeight(this.currentHeight) : this.currentHeight;
     baseCell.layoutCell(paddingHorizontal, offsetLeft, offsetTop, offsetRight, offsetBottom, currentWidth, currentHeight);
     if (previewCell != null) {
       previewCell.layoutCell(paddingHorizontal, offsetLeft, offsetTop, offsetRight, offsetBottom, currentWidth, currentHeight);
